@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { EffectComposer, RenderPass, EffectPass, BloomEffect } from 'postprocessing';
 import './styles/master.css';
 import './styles/mobileUI.css';
-
+import { loadSharedMixamoAssets } from './characters/fighterRig.js';
 import { CONST } from './core/constants.js';
 import { bus } from './core/eventBus.js';
 import { gameLoop } from './core/gameLoop.js';
@@ -540,6 +540,7 @@ async function boot() {
   });
 
   // 11. Boot -> Title -> Start Loop
+ await loadSharedMixamoAssets();
   document.getElementById('boot-splash')?.remove();
   stateMachine.set(STATES.TITLE, null, true);
   titleScreen.show();

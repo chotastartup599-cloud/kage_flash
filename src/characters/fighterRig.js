@@ -59,7 +59,7 @@ function _stripRootDriftAndNormalizeClip(clip, name) {
   return cloned;
 }
 
-function loadSharedMixamoAssets() {
+export function loadSharedMixamoAssets() {
   if (_sharedFBXData) return Promise.resolve(_sharedFBXData);
   if (_sharedFBXPromise) return _sharedFBXPromise;
 
