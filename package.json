@@ -9,10 +9,12 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "gsap": "^3.12.5",
+    "gsap": "^3.15.1",
     "howler": "^2.2.4",
     "lucide": "^0.460.0",
-    "three": "^0.170.0"
+    "postprocessing": "^6.39.6",
+    "three": "^0.170.0",
+    "three-stdlib": "^2.36.1"
   },
   "devDependencies": {
     "vite": "^5.4.11"

@@ -1,7 +1,7 @@
 // KAGE FLASH — Enemy Brain & Entity Manager
-// Handles enemy entities (data defs from Registry), 1v1 + 1v2 token AI, Copy-Ninja move usage.
-// Enemy interface matches what PlayerController/targeting expects: position, alive, hp, maxHp,
-// takeDamage(amount), applyKnockback(vec), hitStun, iFrames, rig, anim, root.
+// Independent SkeletonUtils.clone Mixamo FBX animations, fast 0.06s hit reaction crossfade,
+// physical knockback slide velocity (0.8m normal / 1.8m heavy / kneel stumble on kick_low),
+// and clean round-start position & HP/state resets.
 
 import * as THREE from 'three';
 import { CONST } from '../core/constants.js';
@@ -21,12 +21,18 @@ class EnemyEntity {
     this.name = def.name || def.id;
     this.isBoss = !!def.isBoss;
     this.stage = def.stage || 1;
+    this.spawnX = startX;
+    this.spawnZ = opts.z || 0;
 
-    this.rig = new FighterRig({ isPlayer: false });
+    this.rig = new FighterRig({
+      isPlayer: false,
+      archetype: this.isBoss ? 'boss' : 'ronin',
+      elementColor: def.color || 0xff3b5c
+    });
     if (def.color) this.rig.setElementColor?.(def.color);
     this.anim = new AnimationMixer(this.rig);
     this.root = this.rig.root;
-    this.root.position.set(startX, 0, opts.z || 0);
+    this.root.position.set(startX, 0, this.spawnZ);
     this.root.rotation.y = startX > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
     scene.add(this.root);
 
@@ -39,25 +45,25 @@ class EnemyEntity {
     this.hitStun = 0;
     this._time = 0;
 
-    // AI
-    this.aiState = 'idle';       // idle | approach | attack | block | dodge | recover | retreat | punish
+    // Physical knockback slide velocity
+    this.knockbackVelX = 0;
+    this.knockbackVelZ = 0;
+    this.stumbleKneel = false;
+
+    this.aiState = 'idle';
     this.aiTimer = 0.6 + Math.random() * 0.4;
     this.aiCooldown = 0;
-    this.attackCd = (def.attackCooldown || 1.6);
+    this.attackCd = def.attackCooldown || 1.6;
     this.attackRange = def.attackRange || 2.4;
     this.damage = def.attackDamage || 28;
     this.moveSpeed = def.moveSpeed || 4.0;
+    this.role = opts.role || 'attacker';
 
-    // 1v2 role (set by brain)
-    this.role = opts.role || 'attacker';   // attacker | flanker
-
-    // Copy-Ninja learned moves + deck (boss can use)
     this.copiedDeck = [];
     this.copiedMoveCd = 6.0;
     this.energy = 60;
     this.energyMax = 100;
 
-    // Danger flag used by external logic
     this.blocking = false;
     this.guardBroken = false;
     this._freezeTimer = 0;
@@ -68,12 +74,23 @@ class EnemyEntity {
     this._setAnim('idle');
   }
 
-  _setAnim(name) {
-    if (this.anim) this.anim.play(name, { force: true });
+  _setAnim(name, opts = {}) {
+    if (this.anim) {
+      this.anim.play(name, {
+        force: !!opts.force,
+        lock: opts.lock,
+        fade: opts.fade,
+        timeScale: opts.timeScale
+      });
+    }
   }
 
   flashHit() {
     this.rig.flashHit?.(0xff2a4c);
+    if (this.alive && !this.blocking) {
+      // Snap back quickly via 0.06s crossFadeTo
+      this._setAnim('hit', { force: true, lock: true, fade: 0.06, timeScale: 1.15 });
+    }
   }
 
   takeDamage(amount) {
@@ -85,28 +102,32 @@ class EnemyEntity {
     });
   }
 
+  // Physical knockback slide velocity (smoothly damped in updateBaseTimers)
   applyKnockback(vec) {
     if (!vec) return;
-    if (this.isBoss) return;   // Boss has armor
-    this.position.x = THREE.MathUtils.clamp(
-      this.position.x + (vec.x || 0) * 0.22,
-      -CONST.ARENA.BOUNDARY_X + 0.8,
-      CONST.ARENA.BOUNDARY_X - 0.8
-    );
-    this.position.z = THREE.MathUtils.clamp(
-      (this.position.z || 0) + (vec.z || 0) * 0.12,
-      -CONST.ARENA.BOUNDARY_Z + 0.6,
-      CONST.ARENA.BOUNDARY_Z - 0.6
-    );
+    const bossResist = this.isBoss ? 0.55 : 1.0;
+    const distX = vec.x || 0;
+    const distZ = vec.z || 0;
+    // Scale impulse so damping (~10/s) produces exact ~0.8m normal / ~1.8m heavy slide
+    this.knockbackVelX = distX * 9.5 * bossResist;
+    this.knockbackVelZ = distZ * 7.0 * bossResist;
+    if (vec.stumbleKneel) {
+      this.stumbleKneel = true;
+      this.hitStun = Math.max(this.hitStun, 0.65);
+      this._setAnim('kick_low', { force: true, lock: true, fade: 0.06, timeScale: 0.65 });
+    }
   }
 
-  reset(startX = CONST.ARENA.ENEMY_START_X) {
-    this.position.set(startX, 0, 0);
+  reset(startX = this.spawnX) {
+    this.position.set(startX, 0, this.spawnZ);
     this.alive = true;
     this.hp = this.maxHp;
     this.ghostHp = this.hp;
     this.iFrames = 0;
     this.hitStun = 0;
+    this.knockbackVelX = 0;
+    this.knockbackVelZ = 0;
+    this.stumbleKneel = false;
     this.blocking = false;
     this.guardBroken = false;
     this._freezeTimer = 0;
@@ -116,7 +137,8 @@ class EnemyEntity {
     this.root.visible = true;
     this.aiState = 'idle';
     this.aiTimer = 0.7;
-    this._setAnim('idle');
+    if (this.anim) this.anim.locked = false;
+    this._setAnim('idle', { force: true });
   }
 
   updateBaseTimers(dt) {
@@ -133,7 +155,27 @@ class EnemyEntity {
         bus.emit('enemy:damage', { enemy: this, amount: 5, isChip: true, element: 'agni' });
       }
     }
-    if (this.hitStun > 0) this.hitStun = Math.max(0, this.hitStun - dt);
+    if (this.hitStun > 0) {
+      this.hitStun = Math.max(0, this.hitStun - dt);
+      if (this.hitStun <= 0) this.stumbleKneel = false;
+    }
+
+    // Physical knockback slide decay
+    if (Math.abs(this.knockbackVelX) > 0.02 || Math.abs(this.knockbackVelZ) > 0.02) {
+      this.position.x = THREE.MathUtils.clamp(
+        this.position.x + this.knockbackVelX * dt,
+        -CONST.ARENA.BOUNDARY_X + 0.6,
+        CONST.ARENA.BOUNDARY_X - 0.6
+      );
+      this.position.z = THREE.MathUtils.clamp(
+        (this.position.z || 0) + this.knockbackVelZ * dt,
+        -CONST.ARENA.BOUNDARY_Z + 0.5,
+        CONST.ARENA.BOUNDARY_Z - 0.5
+      );
+      const decay = Math.exp(-9.5 * dt);
+      this.knockbackVelX *= decay;
+      this.knockbackVelZ *= decay;
+    }
   }
 
   update(dt, playerPos, brain) {
@@ -146,14 +188,14 @@ class EnemyEntity {
     const frozen = this._freezeTimer > 0;
     if (frozen || this.hitStun > 0) {
       this.anim?.update(dt);
-      this.rig.updateVisuals?.(dt, this._time, 0);
+      this.rig.updateVisuals?.(dt, this._time, Math.min(1.2, Math.abs(this.knockbackVelX) / 6));
       return;
     }
 
     if (brain) brain.tickEnemy(this, dt, playerPos);
 
     this.anim?.update(dt);
-    this.rig.updateVisuals?.(dt, this._time, 0.4);
+    this.rig.updateVisuals?.(dt, this._time, this.aiState === 'approach' ? 0.6 : 0.1);
   }
 
   dispose() {
@@ -186,9 +228,11 @@ class EnemyBrain {
         this._roundActive = true;
         this._attackerIndex = 0;
         this._switchTimer = 0;
+        for (const e of this.entities) e.reset();
       });
       bus.on('round:reset', () => {
         this._roundActive = false;
+        for (const e of this.entities) e.reset();
       });
       bus.on('enemy:learn_move', ({ moveId }) => {
         copyNinjaMemory.learnMove(moveId);
@@ -199,6 +243,7 @@ class EnemyBrain {
           enemy.blocking = false;
           enemy.guardBroken = true;
           enemy.hitStun = Math.max(enemy.hitStun || 0, 0.9);
+          enemy._setAnim('hit', { force: true, lock: true, fade: 0.06, timeScale: 1.15 });
         }
       });
       bus.on('enemy:energy_drain', ({ enemy, pct }) => {
@@ -217,9 +262,7 @@ class EnemyBrain {
   _refreshBossDeck() {
     const deck = copyNinjaMemory.getDeck();
     for (const e of this.entities) {
-      if (e.isBoss) {
-        e.copiedDeck = deck.slice();
-      }
+      if (e.isBoss) e.copiedDeck = deck.slice();
     }
   }
 
@@ -243,13 +286,12 @@ class EnemyBrain {
   }
 
   update(dt, playerPos) {
-    if (!this._roundActive) return;
+    if (!this._roundActive && !stateMachine.is(STATES.DOJO)) return;
     if (!stateMachine.is(STATES.PLAYING, STATES.DOJO)) return;
 
     const alive = this.getAlive();
     if (!alive.length) return;
 
-    // 1v2 token switching
     if (alive.length === 2) {
       this._switchTimer += dt;
       if (this._switchTimer >= COMBAT_BALANCE.AI.TOKEN_1V2_SWITCH_DELAY) {
@@ -263,7 +305,6 @@ class EnemyBrain {
       alive[0].role = 'attacker';
     }
 
-    // Boss phase change at 50% HP
     for (const e of alive) {
       if (e.isBoss && this._bossPhase === 1 && e.hp / e.maxHp <= 0.5) {
         this._bossPhase = 2;
@@ -277,20 +318,16 @@ class EnemyBrain {
     }
   }
 
-  // Called from EnemyEntity.update — main AI decision tree
   tickEnemy(e, dt, playerPos) {
     if (!playerPos) return;
     const dx = playerPos.x - e.position.x;
     const dist = Math.abs(dx);
     const dirX = dx >= 0 ? 1 : -1;
 
-    // Face player
     e.root.rotation.y = dirX >= 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
-
     e.aiTimer -= dt;
     e.aiCooldown = Math.max(0, (e.aiCooldown || 0) - dt);
 
-    // Flanker role: circle, occasionally throw kunai
     if (e.role === 'flanker' && e.aiState !== 'attack') {
       if (dist > 5.5) {
         e.position.x += dirX * e.moveSpeed * 0.55 * dt;
@@ -300,9 +337,9 @@ class EnemyBrain {
         e._setAnim('run');
       } else {
         e._setAnim('idle');
-        // occasional ranged poke
         if (e.aiCooldown <= 0 && Math.random() < dt * 0.6) {
           e.aiCooldown = 3.2;
+          e._setAnim('slash', { force: true, lock: true, timeScale: 1.25 });
           bus.emit('enemy:ranged_attack', {
             enemy: e,
             origin: new THREE.Vector3(e.position.x, 1.3, e.position.z || 0),
@@ -314,11 +351,11 @@ class EnemyBrain {
       return;
     }
 
-    // Attacker / 1v1 logic
     const speed = e.moveSpeed * (e._slowTimer > 0 ? e._slowMul : 1);
 
     switch (e.aiState) {
       case 'idle':
+        e._setAnim('idle');
         if (e.aiTimer <= 0) e.aiState = 'approach';
         break;
 
@@ -334,14 +371,13 @@ class EnemyBrain {
 
       case 'decide':
         if (e.aiTimer > 0) break;
-        // Copy-Ninja uses learned move if boss & has deck
         if (e.isBoss && e.copiedDeck.length && e.copiedMoveCd <= 0 && Math.random() < 0.45) {
           const moveId = e.copiedDeck[Math.floor(Math.random() * e.copiedDeck.length)];
           bus.emit('banner:show', { title: 'SHARINGAN SYNC', sub: `COPIED ${moveId.toUpperCase()}`, ms: 900 });
           bus.emit('ai:copied', { enemy: e, moveId });
           e.copiedMoveCd = 7.5;
           e.aiCooldown = 1.2;
-          e._setAnim('cast');
+          e._setAnim('slash', { force: true, lock: true, timeScale: 1.25 });
           bus.emit('enemy:copied_attack', {
             enemy: e,
             moveId,
@@ -353,38 +389,36 @@ class EnemyBrain {
           e.aiTimer = 1.4;
           break;
         }
-        // Signature ability chance
+
         const sigs = e.def.signatureAbilities || [];
         if (sigs.length && Math.random() < 0.35 && e.aiCooldown <= 0) {
           const sigId = sigs[Math.floor(Math.random() * sigs.length)];
-          bus.emit('enemy:signature_cast', {
-            enemy: e,
-            abilityId: sigId,
-            target: this.playerRef
-          });
+          e._setAnim('slash', { force: true, lock: true, timeScale: 1.25 });
+          bus.emit('enemy:signature_cast', { enemy: e, abilityId: sigId, target: this.playerRef });
           e.aiCooldown = e.attackCd * 1.4;
           e.aiState = 'recover';
           e.aiTimer = 1.1;
           break;
         }
-        // Block if player is close & attacking
+
         const pHint = this.playerRef?.attackLock > 0;
         if (pHint && dist < 3.0 && Math.random() < 0.4) {
           e.blocking = true;
-          e._setAnim('block');
+          e._setAnim('block', { force: true });
           e.aiState = 'block';
           e.aiTimer = 0.75;
           break;
         }
-        // Melee attack
+
         e.aiState = 'attack';
-        e.aiTimer = 0.42;
-        e._setAnim(Math.random() < 0.5 ? 'punch1' : 'kick');
+        e.aiTimer = 0.24; // Matches peak frame of 1.25x Mixamo attack
+        const atkPool = ['punch', 'kick_high', 'kick_low', 'slash'];
+        const chosen = atkPool[Math.floor(Math.random() * atkPool.length)];
+        e._setAnim(chosen, { force: true, lock: true, timeScale: 1.25 });
         break;
 
       case 'attack':
         if (e.aiTimer <= 0) {
-          // Deal damage if player still in range
           if (dist <= e.attackRange + 0.6 && this.playerRef && this.playerRef.alive !== false) {
             bus.emit('player:damage', {
               amount: e.damage,
@@ -406,7 +440,7 @@ class EnemyBrain {
         break;
 
       case 'recover':
-        e._setAnim('idle');
+        if (!e.anim?.locked) e._setAnim('idle');
         if (e.aiTimer <= 0) {
           e.aiState = Math.random() < 0.35 ? 'retreat' : 'approach';
           e.aiTimer = 0.4;
@@ -424,10 +458,7 @@ class EnemyBrain {
         break;
     }
 
-    // Track boss copiedMoveCd
     if (e.copiedMoveCd > 0) e.copiedMoveCd = Math.max(0, e.copiedMoveCd - dt);
-
-    // Clamp arena
     e.position.x = THREE.MathUtils.clamp(e.position.x, -CONST.ARENA.BOUNDARY_X + 1.0, CONST.ARENA.BOUNDARY_X - 1.0);
   }
 

@@ -1,10 +1,12 @@
 // KAGE FLASH — Health System (1000 HP, Ghost Damage Trail, Hit Reactions, KO)
-// Handles player + all enemies, chip damage resistance, directional reactions, super-armor.
+// Protects DOJO mode from triggering KO, restores full HP on round transitions,
+// and forwards physical knockback slide impulses.
 
 import { CONST } from '../core/constants.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
 import { FORM_STATS } from '../config/formStats.js';
 import { bus } from '../core/eventBus.js';
+import { stateMachine, STATES } from '../core/stateMachine.js';
 
 export class HealthSystem {
   constructor() {
@@ -25,6 +27,7 @@ export class HealthSystem {
       if (d?.formId) this.playerFormId = d.formId;
     }));
     this._unsubs.push(bus.on('round:reset', () => this.resetForRound()));
+    this._unsubs.push(bus.on(CONST.EVENTS.ROUND_START, () => this.resetForRound()));
     this._unsubs.push(bus.on('health:query_pct', (cb) => {
       const pPct = this.player ? this.player.hp / this.player.maxHp : 0;
       const aliveEnemies = this.enemies.filter((e) => e && e.alive !== false);
@@ -44,6 +47,7 @@ export class HealthSystem {
       this.player.hp = this.player.maxHp;
       this.player.ghostHp = this.player.hp;
       this.player._ghostDelay = 0;
+      this.player.alive = true;
     }
     for (const e of this.enemies) {
       if (!e) continue;
@@ -51,6 +55,7 @@ export class HealthSystem {
       e.hp = e.maxHp;
       e.ghostHp = e.hp;
       e._ghostDelay = 0;
+      e.alive = true;
     }
   }
 
@@ -67,9 +72,10 @@ export class HealthSystem {
 
     let dmg = amount;
     if (isChip) dmg = this._applyChipResist(dmg);
-    if (p.blocking && !isChip) dmg *= 0.25; // blocking reduces damage
+    if (p.blocking && !isChip) dmg *= 0.25;
 
-    p.hp = Math.max(0, p.hp - dmg);
+    const isDojo = stateMachine.is(STATES.DOJO);
+    p.hp = isDojo ? p.maxHp : Math.max(0, p.hp - dmg);
     p._ghostDelay = COMBAT_BALANCE.HEALTH.GHOST_TRAIL_DELAY;
     p.hitStun = heavy ? 0.42 : 0.18;
     p.iFrames = Math.max(p.iFrames || 0, 0.12);
@@ -80,11 +86,11 @@ export class HealthSystem {
       hp: p.hp,
       maxHp: p.maxHp,
       source,
-      element
+      element,
+      knockback
     });
     bus.emit(CONST.EVENTS.SFX, { id: 'player_hit' });
 
-    // Comeback energy & awakening
     bus.emit('energy:gain', { amount: COMBAT_BALANCE.ENERGY.GAIN_ON_DAMAGE_TAKEN, reason: 'damage_taken' });
     const pct = p.hp / p.maxHp;
     if (pct <= COMBAT_BALANCE.HEALTH.LOW_HP_THRESHOLD && !p._lowHpBoostGiven) {
@@ -92,7 +98,7 @@ export class HealthSystem {
       bus.emit('awakening:gain', { amount: COMBAT_BALANCE.HEALTH.LOW_HP_AWAKEN_BOOST, reason: 'low_hp' });
     }
 
-    if (p.hp <= 0) {
+    if (!isDojo && p.hp <= 0) {
       p.alive = false;
       p.playKO?.();
       bus.emit('player:ko', { source });
@@ -109,10 +115,17 @@ export class HealthSystem {
     let dmg = amount;
     if (isChip) dmg *= 0.8;
 
+    const isDojo = stateMachine.is(STATES.DOJO);
     e.hp = Math.max(0, e.hp - dmg);
+    if (isDojo && e.hp <= 0) {
+      // Auto-refill dummy in Practice Dojo instead of ending match
+      e.hp = e.maxHp;
+      e.ghostHp = e.maxHp;
+    }
+
     e._ghostDelay = COMBAT_BALANCE.HEALTH.GHOST_TRAIL_DELAY;
-    e.hitStun = heavy ? 0.48 : 0.2;
-    e.iFrames = Math.max(e.iFrames || 0, 0.1);
+    e.hitStun = Math.max(e.hitStun || 0, heavy ? 0.48 : 0.24);
+    e.iFrames = Math.max(e.iFrames || 0, 0.08);
     e.flashHit?.();
     if (knockback && typeof e.applyKnockback === 'function') {
       e.applyKnockback(knockback);
@@ -136,7 +149,7 @@ export class HealthSystem {
       bus.emit('hitstop:request', { duration: COMBAT_BALANCE.HIT_STOP.NORMAL_DURATION, scale: 0.08 });
     }
 
-    if (e.hp <= 0) {
+    if (!isDojo && e.hp <= 0) {
       e.alive = false;
       bus.emit('enemy:ko', { enemy: e, element });
       this._checkAllEnemiesKO();
@@ -145,6 +158,7 @@ export class HealthSystem {
   }
 
   _checkAllEnemiesKO() {
+    if (stateMachine.is(STATES.DOJO)) return;
     const anyAlive = this.enemies.some((e) => e && e.alive !== false);
     if (!anyAlive) {
       bus.emit('enemy:all_ko', {});
@@ -174,7 +188,6 @@ export class HealthSystem {
   }
 
   update(dt) {
-    // Ghost damage trail animation for player
     const p = this.player;
     if (p) {
       if (p._ghostDelay > 0) p._ghostDelay = Math.max(0, p._ghostDelay - dt);
@@ -183,7 +196,6 @@ export class HealthSystem {
       }
       if (p.hitStun > 0) p.hitStun = Math.max(0, p.hitStun - dt);
     }
-    // Enemies ghost trail
     for (const e of this.enemies) {
       if (!e) continue;
       if (e._ghostDelay > 0) e._ghostDelay = Math.max(0, e._ghostDelay - dt);

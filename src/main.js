@@ -1,8 +1,10 @@
-// KAGE FLASH — FINAL COMPLETE BOOTSTRAP & ASSEMBLY (Stage 12 Final)
-// Replaces preliminary main.js. Wires all 74 independent modules together.
+// KAGE FLASH — FINAL COMPLETE BOOTSTRAP & ASSEMBLY (Postprocessing Bloom + Mobile UI)
+// Wires all modules together with EffectComposer + BloomEffect selective HDR glow.
 
 import * as THREE from 'three';
+import { EffectComposer, RenderPass, EffectPass, BloomEffect } from 'postprocessing';
 import './styles/master.css';
+import './styles/mobileUI.css';
 
 import { CONST } from './core/constants.js';
 import { bus } from './core/eventBus.js';
@@ -66,9 +68,8 @@ import clashStruggle from './specialMoves/clashStruggle.js';
 
 import { copyNinjaMemory } from './ai/copyNinjaMemory.js';
 import { enemyBrain } from './ai/enemyBrain.js';
-import { LADDER_STAGES, getStageById, createMatchConfigFromStage } from './ai/ladderData.js';
+import { createMatchConfigFromStage } from './ai/ladderData.js';
 import { soundManager } from './audio/soundManager.js';
-import './styles/mobileUI.css';
 
 function createBannerAndToastLayers() {
   if (!document.getElementById('kf-banner-layer')) {
@@ -114,14 +115,19 @@ async function boot() {
 
   setupBannerToast();
 
-  // 1. Renderer, Scene, Camera
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  // 1. Renderer, Scene, Camera, Postprocessing Selective Bloom Composer
+  const renderer = new THREE.WebGLRenderer({
+    antialias: false,
+    powerPreference: 'high-performance',
+    stencil: false,
+    depth: true
+  });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  renderer.toneMappingExposure = 1.12;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   app.appendChild(renderer.domElement);
 
@@ -133,6 +139,21 @@ async function boot() {
     200
   );
   camera.position.set(0, CONST.CAMERA.HEIGHT, CONST.CAMERA.DIST_BASE);
+
+  const composer = new EffectComposer(renderer, {
+    frameBufferType: THREE.HalfFloatType
+  });
+  composer.addPass(new RenderPass(scene, camera));
+
+  // Threshold ~0.85 keeps sunset sky clean while blooming HDR emissive eyes, blades & slashes
+  const bloomEffect = new BloomEffect({
+    intensity: 1.35,
+    luminanceThreshold: 0.85,
+    luminanceSmoothing: 0.22,
+    mipmapBlur: true
+  });
+  composer.addPass(new EffectPass(camera, bloomEffect));
+  composer.setSize(window.innerWidth, window.innerHeight);
 
   // 2. Init Core Scene & Systems
   inputManager.init();
@@ -165,8 +186,10 @@ async function boot() {
   scrollRulebookUI.init(document.body);
   victoryScreen.init(document.body);
 
-  // 3. Player & Clone Manager
+  // 3. Player & Clone Manager (Auto-swap to /models/fighter.glb if present)
   const player = new PlayerController(scene);
+  player.loadGLBModel?.('/models/fighter.glb').catch(() => {});
+
   const cloneManager = new ShadowCloneManager(scene);
 
   enemyBrain.init({ scene });
@@ -175,7 +198,6 @@ async function boot() {
   // Move / Power / Animal shared context
   let activeElementId = 'tejas';
   let activeElementColor = 0x00e5ff;
-  let activeElementName = 'Tejas';
 
   const moveCtx = {
     scene,
@@ -189,7 +211,7 @@ async function boot() {
     getTarget: () => player.target || enemyBrain.getAlive()[0] || null
   };
 
-  // 4. Init independent content modules (Registry + direct)
+  // 4. Init independent content modules
   elementManager.init();
   meleeCombos.init(moveCtx);
   bladeCombos.init(moveCtx);
@@ -218,11 +240,9 @@ async function boot() {
     if (!d) return;
     activeElementId = d.id || 'tejas';
     activeElementColor = d.color ?? 0x00e5ff;
-    activeElementName = d.name || 'Tejas';
     player.setElement?.(activeElementColor);
   });
 
-  // Emit initial element
   bus.emit('element:changed', {
     id: 'tejas',
     name: CONST.ELEMENTS.TEJAS.name,
@@ -230,14 +250,13 @@ async function boot() {
     reason: 'boot'
   });
 
-  // 6. Block state bridge (playerController doesn't emit block_state directly)
+  // 6. Block state bridge + enemy refs sync
   let lastBlocking = false;
   bus.on('loop:tick', () => {
     if (player && player.blocking !== lastBlocking) {
       lastBlocking = !!player.blocking;
       bus.emit('player:block_state', { blocking: lastBlocking });
     }
-    // Sync enemies array refs
     const alive = enemyBrain.entities;
     moveCtx.enemies = alive;
     player.setEnemies(alive);
@@ -354,15 +373,10 @@ async function boot() {
   });
 
   bus.on('dojo:infinite_toggle', ({ enabled }) => {
-    // handled passively by health/energy regen when dojo; simply emit flag
     bus.emit('dojo:infinite_flag', { enabled });
   });
 
-  // 8. Round lifecycle (ROUND_START / ROUND_END / MATCH_END)
-  let lastEvalAiTrain = false;
-  bus.on('dojo:train_ai_toggle', ({ enabled }) => { lastEvalAiTrain = !!enabled; });
-
-  // Track player moves for Copy-Ninja Memory
+  // 8. Copy-Ninja Memory Tracking
   bus.on('player:melee_hit', (d) => {
     if (d?.type) copyNinjaMemory.learnMove(d.type);
     if (d?.type === 'air_kick') copyNinjaMemory.recordAction('air_attack');
@@ -381,13 +395,9 @@ async function boot() {
     copyNinjaMemory.recordAction('teleport');
   });
 
-  // Player GREAT request routing (comboExecutor listens to player:great_request directly)
-  // Manual signature element cast shortcut (double-tap ELEMENT or press C)
+  // Shortcut keys & double-tap element cast
   let lastElementPress = 0;
   window.addEventListener('keydown', (e) => {
-    if (e.code === 'KeyC') {
-      bus.emit('player:element_cast_request');
-    }
     if (e.code === 'KeyG') {
       awakeningSystem.gain(100, 'debug');
       awakeningSystem.tryEvolve();
@@ -404,11 +414,10 @@ async function boot() {
     }
   });
 
-  // Enemy signature / copied / ranged attacks -> apply gameplay effects
+  // Enemy signature / copied / ranged attacks
   bus.on('enemy:signature_cast', ({ enemy, abilityId }) => {
     if (!enemy) return;
     bus.emit('banner:show', { title: enemy.name.toUpperCase(), sub: `CASTS ${abilityId.toUpperCase()}`, ms: 900 });
-    // Delegate simple damage / visual to registry block if available
     const block = registry.get('blocks', abilityId) || registry.get('animals', abilityId);
     if (block) {
       const dmg = (block.damage || 40) * 0.85;
@@ -427,10 +436,9 @@ async function boot() {
     }
   });
 
-  bus.on('enemy:copied_attack', ({ enemy, moveId }) => {
+  bus.on('enemy:copied_attack', ({ enemy }) => {
     if (!enemy) return;
-    const dmg = 34;
-    bus.emit('player:damage', { amount: dmg, source: 'enemy_copied', heavy: true });
+    bus.emit('player:damage', { amount: 34, source: 'enemy_copied', heavy: true });
     bus.emit('slash:spawn', {
       position: player.position.clone().setY(1.2),
       facing: enemy.position.x >= player.position.x ? -1 : 1,
@@ -442,12 +450,11 @@ async function boot() {
     bus.emit('camera:shake_request', { amount: 0.35 });
   });
 
-  bus.on('enemy:ranged_attack', ({ origin, dir, damage }) => {
+  bus.on('enemy:ranged_attack', ({ damage }) => {
     bus.emit('player:damage', { amount: damage * 0.6, source: 'enemy_ranged', isChip: false });
     bus.emit('sfx:play', { id: 'hit' });
   });
 
-  // Optional Clash trigger hook: if both player uses GREAT and boss is casting finisher
   bus.on(CONST.EVENTS.GREAT_START, () => {
     const alive = enemyBrain.getAlive();
     const boss = alive.find((e) => e.isBoss);
@@ -464,7 +471,6 @@ async function boot() {
   // 9. Register GameLoop Updaters (Ordered by Priority)
   gameLoop.addUpdater((dt) => {
     matchRules.update(dt);
-    inputManager.endFrame?.();
   }, 10);
 
   gameLoop.addUpdater((dt) => {
@@ -515,20 +521,22 @@ async function boot() {
     } else {
       touchControls.setVisible(false);
     }
-    // Dojo infinite regen
     if (stateMachine.is(STATES.DOJO) && player) {
       player.hp = player.maxHp;
       player.energy = player.maxEnergy;
     }
-    renderer.render(scene, camera);
+    composer.render(rawDt);
     inputManager.endFrame();
   }, 100, true);
 
   // 10. Resize & Cleanup
   window.addEventListener('resize', () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setSize(w, h);
+    composer.setSize(w, h);
   });
 
   // 11. Boot -> Title -> Start Loop
@@ -537,8 +545,7 @@ async function boot() {
   titleScreen.show();
   gameLoop.start();
 
-  // Auto-start debug? No — user selects from Title Screen.
-  console.log(`[KAGE FLASH] Final assembly booted | Registry kinds: ${registry.kinds().join(', ')}`);
+  console.log(`[KAGE FLASH] Final assembly booted with BloomEffect | Registry kinds: ${registry.kinds().join(', ')}`);
 }
 
 boot().catch((err) => {

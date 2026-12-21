@@ -1,364 +1,345 @@
-// KAGE FLASH — Procedural + Mixamo-Ready Animation Mixer
-// Zero external assets needed: procedural martial arts poses with smooth cross-blending.
-// Agar public/animations/ me Mixamo .glb/.fbx mil jayein toh automatically use ho jayenge.
+// KAGE FLASH — Mixamo FBX + Procedural Martial Arts Animation Mixer
+// Supports 1.25x responsive attack playback speed & 0.06s snappy hit reaction crossFadeTo.
 
 import * as THREE from 'three';
-import { bus } from '../core/eventBus.js';
 
-const CLIP_FILES = {
-  idle: 'idle.glb',
-  run: 'run.glb',
-  slash1: 'slash1.glb',
-  slash2: 'slash2.glb',
-  kick: 'kick.glb',
-  uppercut: 'uppercut.glb',
-  dive_slam: 'dive_slam.glb',
-  hit_react: 'hit_react.glb',
-  block: 'block.glb'
+const FBX_ALIAS_MAP = {
+  idle: 'idle',
+  crouch: 'block',
+  jump: 'run',
+  run: 'run',
+  block: 'block',
+  punch: 'punch',
+  punch1: 'punch',
+  punch2: 'punch',
+  punch3: 'slash',
+  punch4: 'slash',
+  slash: 'slash',
+  slash1: 'slash',
+  slash2: 'slash',
+  cast: 'slash',
+  teleport: 'run',
+  kick: 'kick_high',
+  kick_high: 'kick_high',
+  air_kick: 'kick_high',
+  uppercut: 'punch',
+  kick_low: 'kick_low',
+  sweep: 'kick_low',
+  low_sweep: 'kick_low',
+  hit: 'hit',
+  hit_react: 'hit',
+  ko: 'hit'
 };
 
-// Procedural pose library (Euler rotations per body part)
-const BASE_POSE = () => ({
-  pelvisY: 0.92,
-  torsoX: 0,
-  torsoY: 0,
-  torsoZ: 0,
-  headX: 0,
-  headY: 0,
-  lArmX: 0.15,
-  lArmZ: -0.18,
-  lElbowX: -0.45,
-  rArmX: 0.15,
-  rArmZ: 0.18,
-  rElbowX: -0.45,
-  lHipX: 0,
-  lKneeX: 0.15,
-  rHipX: 0,
-  rKneeX: 0.15,
-  weaponX: -0.3
-});
+const LOOP_REPEAT_CLIPS = new Set(['idle', 'run', 'block']);
 
-const POSES = {
-  idle: () => ({ ...BASE_POSE(), torsoX: 0.04, lArmX: 0.18, rArmX: 0.2 }),
-  run: (t) => {
-    const p = BASE_POSE();
-    const s = Math.sin(t * 12);
-    p.torsoX = 0.22;
-    p.lHipX = s * 0.85;
-    p.rHipX = -s * 0.85;
-    p.lKneeX = Math.max(0, -Math.cos(t * 12)) * 1.1;
-    p.rKneeX = Math.max(0, Math.cos(t * 12)) * 1.1;
-    p.lArmX = -s * 0.9;
-    p.rArmX = s * 0.9;
-    p.lElbowX = -0.8;
-    p.rElbowX = -0.8;
-    return p;
-  },
-  jump: () => ({ ...BASE_POSE(), pelvisY: 1.02, torsoX: 0.12, lHipX: -0.6, rHipX: 0.35, lKneeX: 0.9, rKneeX: 0.4 }),
-  crouch: () => ({ ...BASE_POSE(), pelvisY: 0.58, torsoX: 0.35, lHipX: -1.0, rHipX: -1.0, lKneeX: 1.5, rKneeX: 1.5, lArmX: 0.5, rArmX: 0.5 }),
-  block: () => ({ ...BASE_POSE(), torsoX: 0.15, lArmX: 1.35, lArmZ: -0.45, lElbowX: -1.5, rArmX: 1.35, rArmZ: 0.45, rElbowX: -1.5, lHipX: -0.25, rHipX: 0.25 }),
-  punch1: (k) => {
-    const p = BASE_POSE();
-    const ext = Math.sin(Math.min(1, k) * Math.PI);
-    p.torsoY = -0.35 * ext;
-    p.rArmX = 1.45 * ext;
-    p.rElbowX = -0.15;
-    p.lArmX = 0.45;
-    p.lElbowX = -1.1;
-    return p;
-  },
-  punch2: (k) => {
-    const p = BASE_POSE();
-    const ext = Math.sin(Math.min(1, k) * Math.PI);
-    p.torsoY = 0.4 * ext;
-    p.lArmX = 1.45 * ext;
-    p.lElbowX = -0.15;
-    p.rArmX = 0.45;
-    p.rElbowX = -1.1;
-    return p;
-  },
-  punch3: (k) => {
-    const p = BASE_POSE();
-    const ext = Math.sin(Math.min(1, k) * Math.PI);
-    p.torsoX = 0.35 * ext;
-    p.torsoY = 0.25 * ext;
-    p.rArmX = 1.5 * ext;
-    p.lArmX = 1.5 * ext;
-    p.rElbowX = -0.05;
-    p.lElbowX = -0.05;
-    p.lHipX = -0.35;
-    p.rHipX = 0.35;
-    return p;
-  },
-  kick: (k) => {
-    const p = BASE_POSE();
-    const ext = Math.sin(Math.min(1, k) * Math.PI);
-    p.torsoY = -0.6 * ext;
-    p.torsoZ = -0.25 * ext;
-    p.rHipX = -1.55 * ext;
-    p.rKneeX = 0.1;
-    p.lArmX = -0.6 * ext;
-    p.rArmX = 0.9 * ext;
-    return p;
-  },
-  uppercut: (k) => {
-    const p = BASE_POSE();
-    const ext = Math.sin(Math.min(1, k) * Math.PI);
-    p.pelvisY = 0.92 + 0.22 * ext;
-    p.torsoX = -0.25 * ext;
-    p.rArmX = -1.6 * ext;
-    p.rElbowX = -0.25;
-    p.lHipX = 0.4 * ext;
-    p.rHipX = -0.5 * ext;
-    return p;
-  },
-  sweep: (k) => {
-    const p = BASE_POSE();
-    const ext = Math.sin(Math.min(1, k) * Math.PI);
-    p.pelvisY = 0.52;
-    p.torsoX = 0.55;
-    p.rHipX = -1.25 * ext;
-    p.rHipZ = 0.8 * ext;
-    p.rKneeX = 0.15;
-    p.lArmX = 0.9;
-    p.rArmX = -0.4;
-    return p;
-  },
-  air_kick: (t) => {
-    const p = BASE_POSE();
-    p.pelvisY = 1.0;
-    p.torsoX = -0.3;
-    p.lHipX = -0.9;
-    p.rHipX = -1.2 + Math.sin(t * 18) * 0.45;
-    p.lKneeX = 0.5;
-    p.rKneeX = 0.25;
-    return p;
-  },
-  slash1: (k) => {
-    const p = BASE_POSE();
-    const sweep = Math.sin(Math.min(1, k) * Math.PI);
-    p.torsoY = -0.75 * sweep;
-    p.torsoX = 0.2 * sweep;
-    p.rArmX = 1.1 * sweep;
-    p.rArmZ = 0.85 * sweep;
-    p.rElbowX = -0.2;
-    p.weaponX = -0.2 - 1.1 * sweep;
-    return p;
-  },
-  slash2: (k) => {
-    const p = BASE_POSE();
-    const sweep = Math.sin(Math.min(1, k) * Math.PI);
-    p.torsoY = 0.8 * sweep;
-    p.torsoX = 0.25 * sweep;
-    p.rArmX = 1.15 * sweep;
-    p.rArmZ = -0.7 * sweep;
-    p.rElbowX = -0.2;
-    p.weaponX = -0.2 + 0.95 * sweep;
-    return p;
-  },
-  teleport: () => ({ ...BASE_POSE(), pelvisY: 0.84, torsoX: 0.25, rArmX: 1.3, lArmX: 0.9, lHipX: -0.4, rHipX: 0.4 }),
-  cast: (k) => {
-    const p = BASE_POSE();
-    const ext = Math.sin(Math.min(1, k) * Math.PI);
-    p.torsoX = -0.2 * ext;
-    p.rArmX = 1.4 * ext;
-    p.rElbowX = -0.1;
-    p.lArmX = 1.2 * ext;
-    p.lElbowX = -0.15;
-    return p;
-  },
-  rasgan_charge: (t) => {
-    const p = BASE_POSE();
-    p.pelvisY = 0.82;
-    p.torsoX = 0.18;
-    p.rArmX = 0.95;
-    p.rArmZ = 0.35;
-    p.rElbowX = -1.15;
-    p.lArmX = 0.95;
-    p.lArmZ = -0.35;
-    p.lElbowX = -1.15;
-    p.lHipX = -0.35;
-    p.rHipX = 0.4;
-    return p;
-  },
-  rasgan_release: (k) => {
-    const p = BASE_POSE();
-    const ext = Math.sin(Math.min(1, k) * Math.PI);
-    p.torsoX = 0.42 * ext;
-    p.torsoY = -0.35 * ext;
-    p.rArmX = 1.55 * ext;
-    p.rElbowX = -0.05;
-    p.lHipX = -0.55;
-    p.rHipX = 0.55;
-    return p;
-  },
-  dive_slam: () => ({ ...BASE_POSE(), pelvisY: 1.15, torsoX: 0.45, rArmX: -2.4, lArmX: -2.2, lHipX: -0.8, rHipX: -0.6, lKneeX: 1.1, rKneeX: 1.1 }),
-  hit_react: (k) => {
-    const p = BASE_POSE();
-    const push = Math.sin(Math.min(1, k) * Math.PI);
-    p.torsoX = -0.55 * push;
-    p.headX = -0.45 * push;
-    p.lArmX = -0.5 * push;
-    p.rArmX = -0.5 * push;
-    return p;
-  },
-  ko: () => ({ ...BASE_POSE(), pelvisY: 0.35, torsoX: 1.15, headX: 0.35, lArmX: -0.8, rArmX: -0.8, lHipX: -0.7, rHipX: -0.6 }),
-  victory: (t) => ({ ...BASE_POSE(), pelvisY: 0.94, torsoX: -0.05, rArmX: 2.4 + Math.sin(t * 4) * 0.08, rElbowX: -0.2, lArmX: 0.25 })
+const ZERO_POSE = {
+  pelvisY: 0.91,
+  pelvisRotX: 0,
+  pelvisRotY: 0,
+  pelvisRotZ: 0,
+  torsoRotX: 0,
+  torsoRotY: 0,
+  torsoRotZ: 0,
+  headRotX: 0,
+  headRotY: 0,
+  lArm: [0, 0, 0],
+  lElbow: 0,
+  rArm: [0, 0, 0],
+  rElbow: 0,
+  lLeg: [0, 0, 0],
+  lKnee: 0,
+  rLeg: [0, 0, 0],
+  rKnee: 0
 };
 
-// Timed one-shot animations: duration (sec)
-const ONE_SHOTS = {
-  punch1: 0.34,
-  punch2: 0.36,
-  punch3: 0.44,
-  kick: 0.48,
-  uppercut: 0.46,
-  sweep: 0.46,
-  slash1: 0.38,
-  slash2: 0.40,
-  teleport: 0.22,
-  cast: 0.42,
-  rasgan_release: 0.55,
-  dive_slam: 0.50,
-  hit_react: 0.30
+const ACTION_CONFIG = {
+  punch:     { duration: 0.30, speed: 26, lock: true },
+  punch1:    { duration: 0.28, speed: 26, lock: true },
+  punch2:    { duration: 0.30, speed: 26, lock: true },
+  punch3:    { duration: 0.36, speed: 24, lock: true },
+  slash:     { duration: 0.34, speed: 26, lock: true },
+  slash1:    { duration: 0.32, speed: 26, lock: true },
+  slash2:    { duration: 0.34, speed: 26, lock: true },
+  kick:      { duration: 0.42, speed: 25, lock: true },
+  kick_high: { duration: 0.42, speed: 25, lock: true },
+  kick_low:  { duration: 0.44, speed: 24, lock: true },
+  air_kick:  { duration: 0.40, speed: 25, lock: true },
+  uppercut:  { duration: 0.38, speed: 24, lock: true },
+  sweep:     { duration: 0.44, speed: 24, lock: true },
+  teleport:  { duration: 0.22, speed: 30, lock: true },
+  cast:      { duration: 0.42, speed: 20, lock: true },
+  hit:       { duration: 0.28, speed: 28, lock: true },
+  hit_react: { duration: 0.28, speed: 28, lock: true },
+  ko:        { duration: 99.0, speed: 10, lock: true }
 };
 
 export class AnimationMixer {
   constructor(rig) {
     this.rig = rig;
     this.current = 'idle';
-    this.loop = true;
-    this.timer = 0;
-    this.duration = 1;
-    this.speed = 1;
-    this.time = 0;
     this.locked = false;
-    this.onComplete = null;
 
-    this._currentPose = BASE_POSE();
-    this._targetPose = BASE_POSE();
+    this._fbxActions = {};
+    this._activeFBXAction = null;
+    this._fbxBound = false;
 
-    // Optional Three.js AnimationMixer for future Mixamo clips
-    this.threeMixer = null;
-    this.threeClips = new Map();
-    this.threeActions = new Map();
-    this._usingThree = false;
+    this._elapsed = 0;
+    this._clipElapsed = 0;
+    this._clipDuration = 0;
+    this._blendSpeed = 14;
+    this._pose = { ...ZERO_POSE, lArm: [0,0,0], rArm: [0,0,0], lLeg: [0,0,0], rLeg: [0,0,0] };
+
+    this.rig?.onFBXReady?.(() => this._bindFBXActions());
   }
 
-  // Optional: attach external Mixamo clips when models load later
-  registerExternalClip(name, clip) {
-    if (!clip || !this.rig?.modelGroup) return;
-    if (!this.threeMixer) {
-      this.threeMixer = new THREE.AnimationMixer(this.rig.modelGroup);
-    }
-    this.threeClips.set(name, clip);
-    const action = this.threeMixer.clipAction(clip);
-    action.enabled = true;
-    this.threeActions.set(name, action);
-  }
+  _bindFBXActions() {
+    if (this._fbxBound || !this.rig?.fbxMixer || !this.rig?.fbxClips) return;
+    this._fbxBound = true;
 
-  play(name, opts = {}) {
-    if (!POSES[name] && !this.threeClips.has(name)) return false;
-    if (this.locked && !opts.force) return false;
-
-    this.current = name;
-    this.speed = opts.speed ?? 1;
-    this.loop = opts.loop ?? !(name in ONE_SHOTS);
-    this.duration = opts.duration ?? ONE_SHOTS[name] ?? 0.4;
-    this.timer = 0;
-    this.locked = !!opts.lock;
-    this.onComplete = opts.onComplete || null;
-
-    // External three clip crossfade if available
-    const extAction = this.threeActions.get(name);
-    if (extAction) {
-      this._usingThree = true;
-      for (const [n, act] of this.threeActions) {
-        if (n !== name && act.isRunning()) act.fadeOut(0.10);
+    const mixer = this.rig.fbxMixer;
+    for (const [name, clip] of Object.entries(this.rig.fbxClips)) {
+      const action = mixer.clipAction(clip);
+      if (LOOP_REPEAT_CLIPS.has(name)) {
+        action.setLoop(THREE.LoopRepeat, Infinity);
+      } else {
+        action.setLoop(THREE.LoopOnce, 1);
+        action.clampWhenFinished = true;
       }
-      extAction.reset().fadeIn(0.10).play();
-    } else {
-      this._usingThree = false;
+      this._fbxActions[name] = action;
     }
 
-    bus.emit('anim:change', { name, rig: this.rig });
+    mixer.addEventListener('finished', (e) => {
+      if (e.action === this._activeFBXAction && this.current !== 'ko') {
+        this.locked = false;
+        this._playFBXClip('idle', 0.12, 1.0);
+        this.current = 'idle';
+      }
+    });
+
+    const startClip = FBX_ALIAS_MAP[this.current] || 'idle';
+    this._playFBXClip(startClip, 0.05, 1.0);
+  }
+
+  _playFBXClip(clipName, fadeSec = 0.12, timeScale = 1.0) {
+    const resolved = this._fbxActions[clipName] ? clipName : (this._fbxActions.idle ? 'idle' : null);
+    if (!resolved) return false;
+
+    const nextAction = this._fbxActions[resolved];
+    if (this._activeFBXAction === nextAction && LOOP_REPEAT_CLIPS.has(resolved)) {
+      nextAction.setEffectiveTimeScale(timeScale);
+      return true;
+    }
+
+    nextAction.reset();
+    nextAction.enabled = true;
+    nextAction.setEffectiveTimeScale(timeScale);
+    nextAction.setEffectiveWeight(1);
+    nextAction.play();
+
+    if (this._activeFBXAction && this._activeFBXAction !== nextAction) {
+      this._activeFBXAction.crossFadeTo(nextAction, fadeSec, true);
+    }
+    this._activeFBXAction = nextAction;
     return true;
   }
 
-  stop() {
-    this.locked = false;
-    this.onComplete = null;
+  play(name, opts = {}) {
+    if (!name) return;
+    if (this.locked && !opts.force) return;
+    if (this.current === name && !opts.force) return;
+
+    this.current = name;
+    this._clipElapsed = 0;
+
+    const cfg = ACTION_CONFIG[name];
+    if (cfg) {
+      this._clipDuration = opts.duration || cfg.duration;
+      this._blendSpeed = cfg.speed;
+      this.locked = opts.lock !== undefined ? !!opts.lock : !!cfg.lock;
+    } else {
+      this._clipDuration = 0;
+      this._blendSpeed = 14;
+      this.locked = !!opts.lock;
+    }
+
+    if (this._fbxBound) {
+      const fbxKey = FBX_ALIAS_MAP[name] || 'idle';
+      const defaultFade = fbxKey === 'hit' ? 0.06 : 0.12;
+      const defaultScale = ['punch', 'kick_high', 'kick_low', 'slash'].includes(fbxKey) ? 1.25 : 1.0;
+      this._playFBXClip(fbxKey, opts.fade ?? defaultFade, opts.timeScale ?? defaultScale);
+    }
   }
 
-  isPlaying(name) {
-    return this.current === name;
+  _sampleProceduralTarget(t, clipT, dur) {
+    const p = { ...ZERO_POSE, lArm: [0,0,0], rArm: [0,0,0], lLeg: [0,0,0], rLeg: [0,0,0] };
+    const k = dur > 0 ? Math.min(1, clipT / dur) : 0;
+    const snap = Math.sin(Math.min(1, k * 1.15) * Math.PI);
+
+    switch (this.current) {
+      case 'run': {
+        const c = t * 13.5;
+        const s = Math.sin(c);
+        p.pelvisY = 0.84 + Math.abs(Math.cos(c)) * 0.05;
+        p.torsoRotX = 0.45;
+        p.lArm = [0.85 - s * 0.15, 0.15, -0.22];
+        p.rArm = [0.92 + s * 0.15, -0.2, 0.26];
+        p.lLeg = [s * 0.85 - 0.1, 0, -0.04];
+        p.lKnee = Math.max(0.15, -s * 0.9 + 0.45);
+        p.rLeg = [-s * 0.85 - 0.1, 0, 0.04];
+        p.rKnee = Math.max(0.15, s * 0.9 + 0.45);
+        break;
+      }
+      case 'block': {
+        p.pelvisY = 0.82;
+        p.torsoRotX = 0.18;
+        p.lArm = [-1.25, 0.55, 0.25];
+        p.lElbow = -1.45;
+        p.rArm = [-1.15, -0.5, -0.2];
+        p.rElbow = -1.35;
+        p.lLeg = [-0.48, 0.1, -0.1];
+        p.lKnee = 0.68;
+        p.rLeg = [0.42, -0.1, 0.1];
+        p.rKnee = 0.62;
+        break;
+      }
+      case 'kick':
+      case 'kick_high':
+      case 'air_kick': {
+        p.pelvisY = 0.88;
+        p.pelvisRotY = -0.85 * snap;
+        p.torsoRotX = -0.45 * snap;
+        p.torsoRotZ = -0.4 * snap;
+        p.lLeg = [-0.2, 0.1, -0.08];
+        p.lKnee = 0.42;
+        p.rLeg = [-1.85 * snap, -0.2, 0.45 * snap];
+        p.rKnee = 0.12 + (1 - snap) * 0.8;
+        break;
+      }
+      case 'sweep':
+      case 'kick_low': {
+        p.pelvisY = 0.54;
+        p.pelvisRotY = -1.3 * snap;
+        p.torsoRotX = -0.2 * snap + 0.25;
+        p.lLeg = [-1.05, 0.1, -0.1];
+        p.lKnee = 1.65;
+        p.rLeg = [-1.38 * snap - 0.15, 0.4 * snap, 0.5 * snap];
+        p.rKnee = 0.1;
+        break;
+      }
+      case 'punch':
+      case 'punch1':
+      case 'punch2':
+      case 'slash':
+      case 'slash1':
+      case 'slash2': {
+        p.pelvisY = 0.85;
+        p.torsoRotY = 0.4 - snap * 1.2;
+        p.rArm = [0.2 - snap * 1.65, -0.3 + snap * 0.8, 0.2];
+        p.rElbow = -0.9 + snap * 0.7;
+        p.lLeg = [-0.5, 0.1, -0.08];
+        p.lKnee = 0.62;
+        p.rLeg = [0.45, -0.1, 0.08];
+        p.rKnee = 0.48;
+        break;
+      }
+      case 'hit':
+      case 'hit_react': {
+        p.pelvisY = 0.85;
+        p.torsoRotX = -0.48 * snap;
+        p.headRotX = -0.38 * snap;
+        p.lLeg = [-0.38, 0, -0.06];
+        p.lKnee = 0.54;
+        p.rLeg = [0.45, 0, 0.06];
+        p.rKnee = 0.48;
+        break;
+      }
+      default: {
+        const b = Math.sin(t * 2.6);
+        p.pelvisY = 0.85 + b * 0.015;
+        p.pelvisRotY = -0.36;
+        p.torsoRotX = 0.14 + b * 0.02;
+        p.torsoRotY = 0.26;
+        p.lArm = [-0.88, 0.22, -0.18];
+        p.lElbow = -1.15;
+        p.rArm = [0.34, -0.22, 0.24];
+        p.rElbow = -0.95;
+        p.lLeg = [-0.44, 0.12, -0.08];
+        p.lKnee = 0.60;
+        p.rLeg = [0.38, -0.12, 0.08];
+        p.rKnee = 0.54;
+      }
+    }
+    return p;
   }
 
   update(dt) {
-    this.time += dt;
-    this.timer += dt;
+    if (!this.rig) return;
 
-    if (this._usingThree && this.threeMixer) {
-      this.threeMixer.update(dt * this.speed);
+    if (this._fbxBound && this.rig.fbxMixer) {
+      this.rig.fbxMixer.update(dt);
+      return;
     }
 
-    // One-shot completion
-    if (!this.loop && this.timer >= this.duration) {
-      const cb = this.onComplete;
+    if (!this.rig.parts) return;
+    this._elapsed += dt;
+    this._clipElapsed += dt;
+
+    if (this._clipDuration > 0 && this._clipElapsed >= this._clipDuration && this.current !== 'ko') {
       this.locked = false;
-      this.onComplete = null;
-      cb?.();
-      if (!this.locked && this.current !== 'ko') {
-        this.play('idle', { force: true });
-      }
+      this.current = 'idle';
+      this._clipDuration = 0;
+      this._blendSpeed = 12;
     }
 
-    // Evaluate target pose
-    const fn = POSES[this.current] || POSES.idle;
-    let rawPose;
-    if (this.current === 'idle' || this.current === 'run' || this.current === 'air_kick' || this.current === 'rasgan_charge' || this.current === 'victory') {
-      rawPose = fn(this.time * this.speed);
-    } else {
-      const k = Math.min(1, this.timer / Math.max(0.01, this.duration));
-      rawPose = fn(k);
+    const target = this._sampleProceduralTarget(this._elapsed, this._clipElapsed, this._clipDuration);
+    const alpha = 1 - Math.exp(-this._blendSpeed * dt);
+    const lerp = THREE.MathUtils.lerp;
+
+    const cur = this._pose;
+    cur.pelvisY = lerp(cur.pelvisY, target.pelvisY, alpha);
+    cur.pelvisRotX = lerp(cur.pelvisRotX, target.pelvisRotX, alpha);
+    cur.pelvisRotY = lerp(cur.pelvisRotY, target.pelvisRotY, alpha);
+    cur.pelvisRotZ = lerp(cur.pelvisRotZ, target.pelvisRotZ, alpha);
+    cur.torsoRotX = lerp(cur.torsoRotX, target.torsoRotX, alpha);
+    cur.torsoRotY = lerp(cur.torsoRotY, target.torsoRotY, alpha);
+    cur.torsoRotZ = lerp(cur.torsoRotZ, target.torsoRotZ, alpha);
+    cur.headRotX = lerp(cur.headRotX, target.headRotX, alpha);
+    cur.headRotY = lerp(cur.headRotY, target.headRotY, alpha);
+
+    for (let i = 0; i < 3; i++) {
+      cur.lArm[i] = lerp(cur.lArm[i], target.lArm[i], alpha);
+      cur.rArm[i] = lerp(cur.rArm[i], target.rArm[i], alpha);
+      cur.lLeg[i] = lerp(cur.lLeg[i], target.lLeg[i], alpha);
+      cur.rLeg[i] = lerp(cur.rLeg[i], target.rLeg[i], alpha);
     }
+    cur.lElbow = lerp(cur.lElbow, target.lElbow, alpha);
+    cur.rElbow = lerp(cur.rElbow, target.rElbow, alpha);
+    cur.lKnee = lerp(cur.lKnee, target.lKnee, alpha);
+    cur.rKnee = lerp(cur.rKnee, target.rKnee, alpha);
 
-    // Blend into current pose
-    const blend = 1 - Math.exp(-dt * 24 * this.speed);
-    for (const key of Object.keys(this._currentPose)) {
-      this._currentPose[key] += ((rawPose[key] ?? 0) - this._currentPose[key]) * blend;
+    const { pelvis, torso, head, leftArm, rightArm, leftLeg, rightLeg } = this.rig.parts;
+    if (pelvis) {
+      pelvis.position.y = cur.pelvisY;
+      pelvis.rotation.set(cur.pelvisRotX, cur.pelvisRotY, cur.pelvisRotZ);
     }
-
-    this._applyPose(this._currentPose);
-  }
-
-  _applyPose(p) {
-    const parts = this.rig?.parts;
-    if (!parts) return;
-
-    parts.pelvis.position.y = p.pelvisY;
-    parts.torso.rotation.x = p.torsoX;
-    parts.torso.rotation.y = p.torsoY;
-    parts.torso.rotation.z = p.torsoZ;
-    parts.head.rotation.x = p.headX;
-    parts.head.rotation.y = p.headY;
-
-    parts.leftArm.shoulder.rotation.x = p.lArmX;
-    parts.leftArm.shoulder.rotation.z = p.lArmZ;
-    parts.leftArm.elbow.rotation.x = p.lElbowX;
-
-    parts.rightArm.shoulder.rotation.x = p.rArmX;
-    parts.rightArm.shoulder.rotation.z = p.rArmZ;
-    parts.rightArm.elbow.rotation.x = p.rElbowX;
-
-    parts.leftLeg.hip.rotation.x = p.lHipX;
-    parts.leftLeg.knee.rotation.x = p.lKneeX;
-
-    parts.rightLeg.hip.rotation.x = p.rHipX;
-    parts.rightLeg.knee.rotation.x = p.rKneeX;
-
-    if (this.rig.weaponGroup) {
-      this.rig.weaponGroup.rotation.x = p.weaponX;
+    if (torso) torso.rotation.set(cur.torsoRotX, cur.torsoRotY, cur.torsoRotZ);
+    if (head) head.rotation.set(cur.headRotX, cur.headRotY, 0);
+    if (leftArm) {
+      leftArm.shoulder.rotation.set(cur.lArm[0], cur.lArm[1], cur.lArm[2]);
+      leftArm.elbow.rotation.x = cur.lElbow;
+    }
+    if (rightArm) {
+      rightArm.shoulder.rotation.set(cur.rArm[0], cur.rArm[1], cur.rArm[2]);
+      rightArm.elbow.rotation.x = cur.rElbow;
+    }
+    if (leftLeg) {
+      leftLeg.hip.rotation.set(cur.lLeg[0], cur.lLeg[1], cur.lLeg[2]);
+      leftLeg.knee.rotation.x = cur.lKnee;
+    }
+    if (rightLeg) {
+      rightLeg.hip.rotation.set(cur.rLeg[0], cur.rLeg[1], cur.rLeg[2]);
+      rightLeg.knee.rotation.x = cur.rKnee;
     }
   }
 }
