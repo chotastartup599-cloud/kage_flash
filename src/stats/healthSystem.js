@@ -1,0 +1,198 @@
+// KAGE FLASH — Health System (1000 HP, Ghost Damage Trail, Hit Reactions, KO)
+// Handles player + all enemies, chip damage resistance, directional reactions, super-armor.
+
+import { CONST } from '../core/constants.js';
+import { COMBAT_BALANCE } from '../config/combatBalance.js';
+import { FORM_STATS } from '../config/formStats.js';
+import { bus } from '../core/eventBus.js';
+
+export class HealthSystem {
+  constructor() {
+    this.player = null;
+    this.enemies = [];
+    this.playerFormId = 'basic';
+    this._unsubs = [];
+    this._initialized = false;
+  }
+
+  init() {
+    if (this._initialized) return;
+    this._initialized = true;
+
+    this._unsubs.push(bus.on('player:damage', (d) => this.damagePlayer(d)));
+    this._unsubs.push(bus.on('enemy:damage', (d) => this.damageEnemy(d)));
+    this._unsubs.push(bus.on('form:evolved', (d) => {
+      if (d?.formId) this.playerFormId = d.formId;
+    }));
+    this._unsubs.push(bus.on('round:reset', () => this.resetForRound()));
+    this._unsubs.push(bus.on('health:query_pct', (cb) => {
+      const pPct = this.player ? this.player.hp / this.player.maxHp : 0;
+      const aliveEnemies = this.enemies.filter((e) => e && e.alive !== false);
+      const ePct = aliveEnemies.length
+        ? aliveEnemies.reduce((sum, e) => sum + (e.hp / e.maxHp), 0) / aliveEnemies.length
+        : 0;
+      cb?.onPlayer?.(pPct);
+      cb?.onEnemy?.(ePct);
+    }));
+  }
+
+  attachEntities(player, enemies) {
+    this.player = player;
+    this.enemies = enemies || [];
+    if (this.player) {
+      this.player.maxHp = COMBAT_BALANCE.HEALTH.MAX_HP;
+      this.player.hp = this.player.maxHp;
+      this.player.ghostHp = this.player.hp;
+      this.player._ghostDelay = 0;
+    }
+    for (const e of this.enemies) {
+      if (!e) continue;
+      e.maxHp = e.maxHp || COMBAT_BALANCE.HEALTH.HP_1V2_ENEMY;
+      e.hp = e.maxHp;
+      e.ghostHp = e.hp;
+      e._ghostDelay = 0;
+    }
+  }
+
+  _applyChipResist(amount) {
+    const form = FORM_STATS[this.playerFormId] || FORM_STATS.basic;
+    const resist = form.chipDamageResist || 0;
+    return amount * (1 - resist * 0.35);
+  }
+
+  damagePlayer({ amount = 0, isChip = false, source = 'enemy', element = null, knockback = null, heavy = false }) {
+    const p = this.player;
+    if (!p || p.alive === false) return 0;
+    if (p.iFrames > 0) return 0;
+
+    let dmg = amount;
+    if (isChip) dmg = this._applyChipResist(dmg);
+    if (p.blocking && !isChip) dmg *= 0.25; // blocking reduces damage
+
+    p.hp = Math.max(0, p.hp - dmg);
+    p._ghostDelay = COMBAT_BALANCE.HEALTH.GHOST_TRAIL_DELAY;
+    p.hitStun = heavy ? 0.42 : 0.18;
+    p.iFrames = Math.max(p.iFrames || 0, 0.12);
+    p.flashHit?.();
+
+    bus.emit(CONST.EVENTS.PLAYER_DAMAGED, {
+      amount: dmg,
+      hp: p.hp,
+      maxHp: p.maxHp,
+      source,
+      element
+    });
+    bus.emit(CONST.EVENTS.SFX, { id: 'player_hit' });
+
+    // Comeback energy & awakening
+    bus.emit('energy:gain', { amount: COMBAT_BALANCE.ENERGY.GAIN_ON_DAMAGE_TAKEN, reason: 'damage_taken' });
+    const pct = p.hp / p.maxHp;
+    if (pct <= COMBAT_BALANCE.HEALTH.LOW_HP_THRESHOLD && !p._lowHpBoostGiven) {
+      p._lowHpBoostGiven = true;
+      bus.emit('awakening:gain', { amount: COMBAT_BALANCE.HEALTH.LOW_HP_AWAKEN_BOOST, reason: 'low_hp' });
+    }
+
+    if (p.hp <= 0) {
+      p.alive = false;
+      p.playKO?.();
+      bus.emit('player:ko', { source });
+    }
+    return dmg;
+  }
+
+  damageEnemy({ enemy, amount = 0, isChip = false, element = null, knockback = null, heavy = false, crit = false }) {
+    const e = enemy;
+    if (!e || e.alive === false) return 0;
+    if (e.iFrames > 0) return 0;
+    if (e.superArmor && !heavy) return 0;
+
+    let dmg = amount;
+    if (isChip) dmg *= 0.8;
+
+    e.hp = Math.max(0, e.hp - dmg);
+    e._ghostDelay = COMBAT_BALANCE.HEALTH.GHOST_TRAIL_DELAY;
+    e.hitStun = heavy ? 0.48 : 0.2;
+    e.iFrames = Math.max(e.iFrames || 0, 0.1);
+    e.flashHit?.();
+    if (knockback && typeof e.applyKnockback === 'function') {
+      e.applyKnockback(knockback);
+    }
+
+    bus.emit(CONST.EVENTS.DAMAGE_DEALT, {
+      enemy: e,
+      amount: dmg,
+      hp: e.hp,
+      maxHp: e.maxHp,
+      element,
+      heavy,
+      crit
+    });
+    bus.emit(CONST.EVENTS.HIT_LANDED, { heavy, crit, element });
+    bus.emit(CONST.EVENTS.SFX, { id: heavy ? 'heavy_hit' : 'hit' });
+
+    if (crit) {
+      bus.emit('hitstop:request', { duration: COMBAT_BALANCE.HIT_STOP.NORMAL_DURATION * 2, scale: 0.08 });
+    } else if (heavy) {
+      bus.emit('hitstop:request', { duration: COMBAT_BALANCE.HIT_STOP.NORMAL_DURATION, scale: 0.08 });
+    }
+
+    if (e.hp <= 0) {
+      e.alive = false;
+      bus.emit('enemy:ko', { enemy: e, element });
+      this._checkAllEnemiesKO();
+    }
+    return dmg;
+  }
+
+  _checkAllEnemiesKO() {
+    const anyAlive = this.enemies.some((e) => e && e.alive !== false);
+    if (!anyAlive) {
+      bus.emit('enemy:all_ko', {});
+    }
+  }
+
+  resetForRound() {
+    const p = this.player;
+    if (p) {
+      p.alive = true;
+      p.hp = p.maxHp;
+      p.ghostHp = p.hp;
+      p._ghostDelay = 0;
+      p._lowHpBoostGiven = false;
+      p.iFrames = 0;
+      p.hitStun = 0;
+    }
+    for (const e of this.enemies) {
+      if (!e) continue;
+      e.alive = true;
+      e.hp = e.maxHp;
+      e.ghostHp = e.hp;
+      e._ghostDelay = 0;
+      e.iFrames = 0;
+      e.hitStun = 0;
+    }
+  }
+
+  update(dt) {
+    // Ghost damage trail animation for player
+    const p = this.player;
+    if (p) {
+      if (p._ghostDelay > 0) p._ghostDelay = Math.max(0, p._ghostDelay - dt);
+      else if (p.ghostHp > p.hp) {
+        p.ghostHp = Math.max(p.hp, p.ghostHp - p.maxHp * COMBAT_BALANCE.HEALTH.GHOST_TRAIL_SPEED * dt);
+      }
+      if (p.hitStun > 0) p.hitStun = Math.max(0, p.hitStun - dt);
+    }
+    // Enemies ghost trail
+    for (const e of this.enemies) {
+      if (!e) continue;
+      if (e._ghostDelay > 0) e._ghostDelay = Math.max(0, e._ghostDelay - dt);
+      else if (e.ghostHp > e.hp) {
+        e.ghostHp = Math.max(e.hp, e.ghostHp - e.maxHp * COMBAT_BALANCE.HEALTH.GHOST_TRAIL_SPEED * dt);
+      }
+      if (e.hitStun > 0) e.hitStun = Math.max(0, e.hitStun - dt);
+    }
+  }
+}
+
+export const healthSystem = new HealthSystem();

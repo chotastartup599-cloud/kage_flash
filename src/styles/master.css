@@ -1,0 +1,97 @@
+/* KAGE FLASH — Master Global Overlay Styles (Banners, Toasts, Base resets) */
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #05070a;
+  color: #fff;
+  font-family: 'Rajdhani', 'Segoe UI', sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+#kf-banner-layer,
+#kf-toast-layer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  z-index: 90;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+#kf-banner-layer {
+  top: 16vh;
+  gap: 8px;
+}
+
+#kf-toast-layer {
+  bottom: 18px;
+  gap: 6px;
+}
+
+.kf-banner {
+  text-align: center;
+  animation: kfBannerIn 1.4s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+.kf-banner b {
+  display: block;
+  font-family: 'Cinzel', serif;
+  font-size: clamp(24px, 4.8vw, 52px);
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  color: #ffe066;
+  text-shadow: 0 0 20px #ff8c42, 0 3px 0 #000;
+}
+
+.kf-banner span {
+  display: block;
+  margin-top: 2px;
+  font-size: clamp(11px, 1.7vw, 18px);
+  letter-spacing: 0.2em;
+  color: #d0f5e4;
+  text-shadow: 0 2px 0 #000;
+}
+
+@keyframes kfBannerIn {
+  0% { opacity: 0; transform: scale(1.5); }
+  14% { opacity: 1; transform: scale(1); }
+  78% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: translateY(-12px); }
+}
+
+.kf-toast {
+  background: rgba(6, 12, 18, 0.85);
+  border: 1px solid rgba(255, 209, 102, 0.5);
+  color: #ffe066;
+  padding: 8px 16px;
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  animation: kfToastIn 0.2s ease-out;
+}
+
+@keyframes kfToastIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+.kf-hidden {
+  display: none !important;
+}

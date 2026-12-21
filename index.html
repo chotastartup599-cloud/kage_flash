@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#05070a" />
+    <title>KAGE FLASH — Shinobi & Elemental Duel</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;900&family=Rajdhani:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #05070a;
+        color: #fff;
+        font-family: 'Rajdhani', 'Segoe UI', sans-serif;
+        user-select: none;
+        -webkit-user-select: none;
+        touch-action: none;
+      }
+      #app {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+      #boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: radial-gradient(circle at center, #16121c, #05070a);
+        pointer-events: none;
+      }
+      #boot-splash h1 {
+        font-family: 'Cinzel', serif;
+        font-size: clamp(32px, 6vw, 68px);
+        letter-spacing: 10px;
+        color: #ffd166;
+        text-shadow: 0 0 24px rgba(255, 107, 53, 0.65);
+        margin: 0;
+      }
+      #boot-splash small {
+        margin-top: 10px;
+        font-size: 13px;
+        letter-spacing: 4px;
+        color: #9ec5b5;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="boot-splash">
+      <h1>KAGE FLASH</h1>
+      <small>LOADING SHINOBI ARENA…</small>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
