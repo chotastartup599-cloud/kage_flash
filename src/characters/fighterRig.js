@@ -266,6 +266,7 @@ export class FighterRig {
     };
 
     this.proceduralGroup = new THREE.Group();
+    this.proceduralGroup.visible = false; // <-- Bas yeh 1 line add karo!
     this.modelGroup.add(this.proceduralGroup);
 
     this.fbxReady = false;
