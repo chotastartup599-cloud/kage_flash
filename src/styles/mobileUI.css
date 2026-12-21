@@ -1,0 +1,163 @@
+/* ==========================================================================
+   KAGE FLASH — Independent Mobile & Touch Responsive Layout
+   Fixes HUD vs Touch overlap, EVOLVE button placement, Safe-Area & Landscape
+   ========================================================================== */
+
+/* 1. Portrait Mode Warning Overlay (Mobile par seedha phone pakadne par) */
+@media screen and (orientation: portrait) and (max-width: 900px) {
+  body::after {
+    content: "↻ ROTATE PHONE TO LANDSCAPE MODE";
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 24px;
+    background: radial-gradient(circle at center, #181224 0%, #05070a 100%);
+    color: #ffd166;
+    font-family: 'Cinzel', 'Rajdhani', sans-serif;
+    font-size: 20px;
+    font-weight: 900;
+    letter-spacing: 3px;
+    text-shadow: 0 0 18px rgba(255, 140, 66, 0.75);
+    pointer-events: all;
+  }
+}
+
+/* 2. Mobile & Tablet Landscape Optimization */
+@media screen and (max-width: 960px), screen and (max-height: 520px) {
+  /* Notch & Home-bar Safe Area */
+  .kf-hud-top {
+    padding: 8px max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left)) !important;
+    gap: 8px !important;
+  }
+
+  .kf-fighter-card {
+    width: 40% !important;
+    gap: 7px !important;
+  }
+
+  .kf-portrait {
+    width: 38px !important;
+    height: 38px !important;
+    font-size: 11px !important;
+  }
+
+  .kf-hp-wrap {
+    height: 13px !important;
+  }
+
+  .kf-energy-wrap span {
+    height: 5px !important;
+  }
+
+  .kf-hud-center {
+    min-width: 84px !important;
+  }
+
+  .kf-timer {
+    font-size: 24px !important;
+  }
+
+  .kf-round-pips i {
+    width: 8px !important;
+    height: 8px !important;
+  }
+
+  .kf-round-label {
+    font-size: 9px !important;
+  }
+
+  /* Boss Bar compact placement */
+  .kf-boss-bar {
+    top: 56px !important;
+    width: min(320px, 56vw) !important;
+  }
+
+  .kf-boss-track {
+    height: 8px !important;
+  }
+
+  /* 3. Bottom HUD Badges ko upar HP bars ke neeche shift karna (Joystick/Buttons se overlap khatam) */
+  .kf-hud-left {
+    top: 54px !important;
+    bottom: auto !important;
+    left: max(12px, env(safe-area-inset-left)) !important;
+    gap: 6px !important;
+    transform: scale(0.86);
+    transform-origin: top left;
+  }
+
+  .kf-hud-right {
+    top: 54px !important;
+    bottom: auto !important;
+    right: max(12px, env(safe-area-inset-right)) !important;
+    gap: 5px !important;
+    transform: scale(0.86);
+    transform-origin: top right;
+  }
+
+  .kf-combo-pop {
+    font-size: 17px !important;
+  }
+
+  /* 4. EVOLVE Button ko Enemy HP bar se hata kar Top-Center (Timer ke neeche) rakhna */
+  .kf-form-btn {
+    top: 64px !important;
+    right: auto !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+    padding: 5px 12px !important;
+    font-size: 10px !important;
+    letter-spacing: 1.5px !important;
+    animation: kfMobileFormPulse 1.2s infinite ease-in-out !important;
+  }
+
+  @keyframes kfMobileFormPulse {
+    0%, 100% { transform: translateX(-50%) scale(1); }
+    50% { transform: translateX(-50%) scale(1.07); }
+  }
+
+  /* 5. Right-Side 6 Touch Action Buttons ko Chhoti Screen par Compact & Thumb-Friendly Banana */
+  .kf-zone-actions {
+    width: 52% !important;
+    padding-right: env(safe-area-inset-right);
+    padding-bottom: env(safe-area-inset-bottom);
+    transform: scale(0.84);
+    transform-origin: bottom right;
+  }
+
+  .kf-zone-move {
+    width: 46% !important;
+  }
+
+  .kf-joy-base {
+    width: 102px !important;
+    height: 102px !important;
+  }
+
+  .kf-joy-knob {
+    width: 40px !important;
+    height: 40px !important;
+  }
+
+  /* Banner & Toast scaling taaki screen block na ho */
+  #kf-banner-layer {
+    top: 22vh !important;
+  }
+
+  #kf-toast-layer {
+    bottom: auto !important;
+    top: 12px !important;
+  }
+}
+
+/* 6. Extra Small Phones (height <= 380px) */
+@media screen and (max-height: 380px) and (orientation: landscape) {
+  .kf-zone-actions {
+    transform: scale(0.75);
+    transform-origin: bottom right;
+  }
+}

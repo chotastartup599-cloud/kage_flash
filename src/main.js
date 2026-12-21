@@ -68,6 +68,7 @@ import { copyNinjaMemory } from './ai/copyNinjaMemory.js';
 import { enemyBrain } from './ai/enemyBrain.js';
 import { LADDER_STAGES, getStageById, createMatchConfigFromStage } from './ai/ladderData.js';
 import { soundManager } from './audio/soundManager.js';
+import './styles/mobileUI.css';
 
 function createBannerAndToastLayers() {
   if (!document.getElementById('kf-banner-layer')) {
