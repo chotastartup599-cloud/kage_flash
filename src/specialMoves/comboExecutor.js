@@ -1,6 +1,7 @@
-// KAGE FLASH — GREAT Combo Auto-Chain Executor
-// Listens player:great_request -> checks availability/charges -> executes 4-slot preset timeline
-// with Auto-Gap-Close, Super-Armor, Synergy Refund, QTE Perfect Timing & Opponent drain.
+// KAGE FLASH — Smart GREAT Button & 4-Slot Combo Executor
+// When Purple GREAT Charge >= 1 (and unlocked): executes active 4-slot Mega Combo preset
+// with per-move Mixamo magic clips (magic_summon, magic_agni, magic_area, magic_beam) & camera cues.
+// When Purple GREAT Charge === 0: checks >= 35 Blue Energy and launches fast Small Rasgan!
 
 import * as THREE from 'three';
 import { CONST } from '../core/constants.js';
@@ -8,18 +9,14 @@ import { COMBAT_BALANCE } from '../config/combatBalance.js';
 import { bus } from '../core/eventBus.js';
 import { registry } from '../core/registry.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
-import { particleBursts } from '../fx/particleBursts.js';
 import { fireConeFX } from '../fx/fireCone.js';
 
 const STORAGE_KEY = 'kage_flash_presets_v1';
-const SLOT_ORDER = ['mobility', 'melee', 'animal', 'finisher'];
+const SMALL_RASGAN_COST = 35;
 
 const DEFAULT_PRESETS = [
-  // C1 Speed Assassin — 45 Energy
   { name: 'C1 Speed Assassin', blocks: ['kunai_flash', 'blade_slash_combo', 'animal_none', 'tejas_sky_lightning'] },
-  // C2 1v2 Crowd Crusher — 70 Energy
   { name: 'C2 1v2 Crowd Crusher', blocks: ['double_clone_pincer', 'low_sweep', 'simha', 'vayu_air_vortex'] },
-  // C3 Ultimate God Combo — 85 Energy
   { name: 'C3 God Combo', blocks: ['teleport_behind', 'uppercut_launcher', 'garuda', 'great_rasgan'] }
 ];
 
@@ -32,7 +29,7 @@ export default {
   _scene: null,
   _presets: [],
   _activePresetIndex: 0,
-  _availability: { unlocked: false, charges: 0, max: 1 },
+  _availability: { unlocked: false, charges: 1, max: 1 },
 
   _running: false,
   _elapsed: 0,
@@ -114,9 +111,30 @@ export default {
     return this._running;
   },
 
+  _tryCastSmallRasgan(d) {
+    const ctx = this._ctxRef;
+    const player = ctx?.player;
+    if (!player) return false;
+
+    let allowed = false;
+    bus.emit('energy:spend_request', {
+      amount: SMALL_RASGAN_COST,
+      reason: 'small_rasgan',
+      onResult: (ok) => { allowed = ok; }
+    });
+
+    if (!allowed) {
+      bus.emit('ui:toast', { text: 'Need 35 Energy for Small Rasgan (or GREAT Charge)' });
+      return false;
+    }
+
+    const target = d?.target || player.target || (ctx.enemies || []).find((e) => e && e.alive !== false);
+    bus.emit('special:rasgan_cast', { ctx, target, free: true, mini: true });
+    return true;
+  },
+
   _onGreatRequest(d) {
     if (this._running) {
-      // QTE tap during final impact window?
       if (this._qteActive && !this._qteSuccess) {
         this._qteSuccess = true;
         this._qteActive = false;
@@ -126,15 +144,18 @@ export default {
       }
       return;
     }
-    if (!this._availability.unlocked || this._availability.charges <= 0) {
-      bus.emit('ui:toast', { text: 'GREAT locked — land hits or wait for start-gate' });
-      return;
-    }
+
     if (!stateMachine.is(STATES.PLAYING, STATES.DOJO)) return;
 
-    // Consume charge token
-    bus.emit('great:charge_consume');
-    this.startCombo(d);
+    // 1. If Purple GREAT Charge >= 1 & unlocked -> Mega 4-Slot Preset Combo
+    if (this._availability.unlocked && this._availability.charges >= 1) {
+      bus.emit('great:charge_consume');
+      this.startCombo(d);
+      return;
+    }
+
+    // 2. If Purple GREAT Charge === 0 (or locked in start-gate) -> fallback to Small Rasgan (35 Blue Energy)
+    this._tryCastSmallRasgan(d);
   },
 
   startCombo(d) {
@@ -150,19 +171,17 @@ export default {
       ? (target.position.x >= player.position.x ? 1 : -1)
       : (d?.facing || player.facing || 1);
 
-    // Resolve blocks from registry
     const resolved = preset.blocks.map((id) => registry.get('blocks', id) || null);
     if (resolved.some((b) => !b)) {
       bus.emit('ui:toast', { text: 'Invalid preset block' });
       return;
     }
 
-    // Build timeline: each block gets ~0.52s, final finisher gets longer
     const steps = [];
     let t = 0;
     resolved.forEach((block, i) => {
       const isLast = i === resolved.length - 1;
-      const duration = isLast ? 0.72 : 0.52;
+      const duration = isLast ? 0.78 : 0.52;
       steps.push({ block, index: i, time: t, duration, isLast });
       t += duration;
     });
@@ -175,53 +194,42 @@ export default {
     this._qteActive = false;
     this._totalDuration = t;
     this._presetSnapshot = preset;
-    this._targetPosAtStart = target?.position ? target.position.clone() : null;
 
     const lastStep = steps[steps.length - 1];
     this._qteStart = lastStep.time - 0.28;
     this._qteEnd = lastStep.time + 0.12;
 
-    // Auto gap-close before first melee/finisher if too far
     if (target && target.position && player) {
       const dist = Math.hypot(target.position.x - player.position.x, (target.position.z || 0) - (player.position.z || 0));
-      if (dist > 4.8) {
+      if (dist > 4.5) {
         player.position.x = THREE.MathUtils.clamp(
-          target.position.x - this._facing * 2.2,
+          target.position.x - this._facing * 2.0,
           -CONST.ARENA.BOUNDARY_X + 0.8,
           CONST.ARENA.BOUNDARY_X - 0.8
-        );
-        player.position.z = THREE.MathUtils.clamp(
-          (target.position.z || 0) + 0.1,
-          -CONST.ARENA.BOUNDARY_Z + 0.8,
-          CONST.ARENA.BOUNDARY_Z - 0.8
         );
       }
       player.facing = this._facing;
     }
 
-    // Super armor & brief i-frames across execution
     if (player) {
-      player.iFrames = Math.max(player.iFrames || 0, this._totalDuration + 0.3);
+      player.iFrames = Math.max(player.iFrames || 0, this._totalDuration + 0.4);
+      player.attackLock = Math.max(player.attackLock || 0, this._totalDuration);
     }
 
-    // Visual & juice kickoff
     bus.emit(CONST.EVENTS.GREAT_START, { preset: preset.name, blocks: preset.blocks });
     bus.emit('silhouette:pulse', { seconds: Math.max(3.0, this._totalDuration + 0.6) });
-    bus.emit('camera:finisher', { duration: this._totalDuration, tiltDeg: 22, focusPos: target?.position?.clone?.() || null });
+    bus.emit('camera:finisher', { duration: this._totalDuration, tiltDeg: 24, focusPos: target?.position?.clone?.() || null });
     bus.emit('sfx:play', { id: 'great_combo_start' });
     bus.emit('banner:show', { title: 'GREAT COMBO', sub: preset.name, ms: 1300 });
   },
 
   update(dt) {
-    // Keep particle fire update if scene
     if (this._scene) {
       fireConeFX.update?.(dt);
     }
 
     if (!this._running) return;
     this._elapsed += dt;
-
-    // QTE window active status
     this._qteActive = !this._qteSuccess && this._elapsed >= this._qteStart && this._elapsed <= this._qteEnd;
 
     while (this._stepIndex < this._steps.length && this._elapsed >= this._steps[this._stepIndex].time) {
@@ -235,21 +243,44 @@ export default {
     }
   },
 
+  _playBlockMixamoClip(player, block) {
+    const id = String(block.id || '').toLowerCase();
+    if (block.fxType === 'animal') {
+      player.rig?.playFBXClip?.('magic_summon', { timeScale: 1.35, fade: 0.08, lock: true });
+      bus.emit('camera:summon', { duration: 0.85, focusPos: player.position.clone() });
+    } else if (id.includes('agni')) {
+      player.rig?.playFBXClip?.('magic_agni', { timeScale: 1.35, fade: 0.08, lock: true });
+    } else if (id.includes('jal') || id.includes('prithvi')) {
+      player.rig?.playFBXClip?.('magic_beam', { timeScale: 1.35, fade: 0.08, lock: true });
+    } else if (id.includes('vayu') || id.includes('tejas') || block.fxType === 'fusion') {
+      player.rig?.playFBXClip?.('magic_area', { timeScale: 1.35, fade: 0.08, lock: true });
+    } else if (block.fxType === 'teleport' || id.includes('shadow') || id.includes('flash')) {
+      player.rig?.playFBXClip?.('sprint_dash', { timeScale: 1.75, fade: 0.06, lock: true });
+      bus.emit('camera:teleport_flash');
+    } else if (id.includes('blade') || id.includes('slash')) {
+      player.rig?.playFBXClip?.('sword_combo', { timeScale: 1.6, fade: 0.08, lock: true });
+    } else if (id.includes('sweep')) {
+      player.rig?.playFBXClip?.('kick_low', { timeScale: 1.7, fade: 0.08, lock: true });
+    } else if (id.includes('kick')) {
+      player.rig?.playFBXClip?.('kick_high', { timeScale: 1.7, fade: 0.08, lock: true });
+    } else {
+      player.rig?.playFBXClip?.('punch', { timeScale: 1.6, fade: 0.08, lock: true });
+    }
+  },
+
   _executeStep(step) {
     const block = step.block;
     const ctx = this._ctxRef;
     const player = ctx?.player;
     if (!ctx || !player) return;
 
-    // Refresh target reference if previous died
     let target = this._target;
     if (!target || target.alive === false) {
       const list = ctx.enemies || [];
-      target = list.find((e) => e && e.alive !== false) || null;
+      target = list.find((e) => e && e.alive !== false && e.isEnemy !== player.isEnemy) || null;
       this._target = target;
     }
 
-    // Auto gap-close every melee/finisher step if target far
     if (target && target.position) {
       const dist = Math.hypot(target.position.x - player.position.x, (target.position.z || 0) - (player.position.z || 0));
       if (dist > 3.6 && block.fxType !== 'teleport') {
@@ -258,53 +289,45 @@ export default {
           -CONST.ARENA.BOUNDARY_X + 0.8,
           CONST.ARENA.BOUNDARY_X - 0.8
         );
-        player.position.z = THREE.MathUtils.clamp(
-          (target.position.z || 0) + 0.1,
-          -CONST.ARENA.BOUNDARY_Z + 0.8,
-          CONST.ARENA.BOUNDARY_Z - 0.8
-        );
       }
     }
 
-    // Emit step event for HUD/VFX
+    this._playBlockMixamoClip(player, block);
+
     bus.emit(CONST.EVENTS.GREAT_STEP, {
       index: step.index,
+      slot: step.index + 1,
       blockId: block.id,
       block,
       pos: target?.position?.clone?.() || player.position.clone(),
       elementColor: block.color,
       heavy: !!block.heavy
     });
-    bus.emit('camera:shake_request', { amount: block.heavy ? 0.35 : 0.14 });
+    bus.emit('camera:shake_request', { amount: block.heavy ? 0.35 : 0.16 });
 
     const baseDmg = (block.damage || 0) * (ctx.getFormStats?.()?.damageMul || 1);
 
-    // Delegate special block types
     if (block.fxType === 'animal' && block.animalId && block.animalId !== 'none') {
-      // Animals do their own damage
       bus.emit('animal:summon', { id: block.animalId, ctx: { ...ctx, target } });
       return;
     }
 
     if (block.fxType === 'rasgan') {
-      // Great Rasgan handles its own damage + slow-mo (free: no energy)
-      bus.emit('special:rasgan_cast', { ctx, target, free: true });
+      bus.emit('special:rasgan_cast', { ctx, target, free: true, mini: false });
       return;
     }
 
-    // Generic block hit resolution (target + AOE for finisher)
     const enemies = ctx.enemies || [];
     const targets = [];
-    if (target) targets.push(target);
+    if (target && target.isEnemy !== player.isEnemy) targets.push(target);
     if (block.fxType === 'finisher' || block.fxType === 'fusion' || block.id === 'vayu_air_vortex') {
       for (const e of enemies) {
-        if (!e || e.alive === false) continue;
+        if (!e || e.alive === false || e.isEnemy === player.isEnemy) continue;
         if (!targets.includes(e)) {
-          if (!target) targets.push(e);
-          else {
-            const d = Math.hypot(e.position.x - target.position.x, (e.position.z || 0) - (target.position.z || 0));
-            if (d <= 6.2) targets.push(e);
-          }
+          const d = target
+            ? Math.hypot(e.position.x - target.position.x, (e.position.z || 0) - (target.position.z || 0))
+            : 0;
+          if (!target || d <= 6.2) targets.push(e);
         }
       }
     }
@@ -317,6 +340,7 @@ export default {
       const isMain = e === target;
       bus.emit('enemy:damage', {
         enemy: e,
+        attacker: player,
         amount: isMain ? dmgEach : dmgEach * 0.55,
         heavy: !!block.heavy,
         crit: !!block.crit || (step.isLast && this._qteSuccess),
@@ -325,7 +349,6 @@ export default {
       });
       e.hitStun = Math.max(e.hitStun || 0, block.heavy ? 0.55 : 0.22);
 
-      // Slash visual at target
       bus.emit('slash:spawn', {
         position: new THREE.Vector3(e.position.x, 1.2, e.position.z || 0),
         facing: this._facing,
@@ -337,7 +360,6 @@ export default {
       });
     }
 
-    // Extra Finisher VFX hints
     if (block.fxType === 'finisher' || block.fxType === 'fusion') {
       bus.emit('hitstop:request', {
         duration: COMBAT_BALANCE.HIT_STOP.FINISHER_DURATION,
@@ -349,7 +371,6 @@ export default {
         sub: 'GREAT FINISHER',
         ms: 900
       });
-      // Ground scorch via decals event
       if (target?.position) {
         bus.emit('great:step', {
           pos: new THREE.Vector3(target.position.x, 0.02, target.position.z || 0),
@@ -371,12 +392,10 @@ export default {
   },
 
   _finishCombo() {
-    const ctx = this._ctxRef;
     const preset = this._presetSnapshot;
     this._running = false;
     this._qteActive = false;
 
-    // Synergy check (+15 Energy refund if animal + matching element finisher)
     let synergyLabel = null;
     if (preset && preset.blocks && preset.blocks.length === 4) {
       const animalId = preset.blocks[2];
@@ -395,12 +414,10 @@ export default {
       }
     }
 
-    // QTE reward
     if (this._qteSuccess) {
       bus.emit('energy:gain', { amount: COMBAT_BALANCE.GREAT_COMBO.QTE_ENERGY_REFUND, reason: 'qte_refund' });
     }
 
-    // Enemy GREAT penalties (energy drain + guard break + awaken drain) for main target if still alive
     if (this._target && this._target.alive !== false) {
       bus.emit('enemy:guard_break', { enemy: this._target });
       bus.emit('enemy:energy_drain', {

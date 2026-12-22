@@ -1,15 +1,15 @@
 // KAGE FLASH — Copy-Ninja Memory (LocalStorage)
-// Saves player's used moves (3-slot deck) + habit tracking for counter-strategy.
-// Enemy AI reads this via enemyBrain.
+// Saves player's used moves into a 3-slot adaptive deck + tracks combat habits
+// so enemy AI can execute copied moves and counter-strategies.
 
 const KEY = 'kage_flash_copyninja_v1';
 const MAX_DECK = 3;
 
 const DEFAULT_DATA = () => ({
-  deck: [],                    // up to 3 moved IDs (strings)
-  playerMovesUsed: {},         // { moveId: count }
+  deck: [],
+  playerMovesUsed: {},
   habits: {
-    blockRatio: 0,             // 0..1
+    blockRatio: 0,
     teleportCount: 0,
     airAttackCount: 0,
     totalActions: 0
@@ -41,7 +41,6 @@ class CopyNinjaMemory {
     } catch (_) {}
   }
 
-  // Debounced save so rapid hits don't spam localStorage
   _markDirty() {
     this._dirty = true;
     if (this._flushTimer) return;
@@ -51,40 +50,41 @@ class CopyNinjaMemory {
         this._dirty = false;
         this._save();
       }
-    }, 1500);
+    }, 900);
   }
 
-  // Learn move (player used it) — auto-updates deck with FIFO if >3
+  // Learn move — updates 3-slot deck & returns { learnedNew, deck }
   learnMove(moveId) {
-    if (!moveId) return;
+    if (!moveId || typeof moveId !== 'string') return { learnedNew: false, deck: this.getDeck() };
+    const cleanId = moveId.trim().toLowerCase();
     const used = this.data.playerMovesUsed;
-    used[moveId] = (used[moveId] || 0) + 1;
+    used[cleanId] = (used[cleanId] || 0) + 1;
 
-    // Check if player uses this move often -> prioritize it
     const deck = this.data.deck;
-    if (!deck.includes(moveId)) {
-      if (deck.length >= MAX_DECK) {
-        // Evict oldest by count
-        deck.shift();
-      }
-      deck.push(moveId);
-    } else if (used[moveId] >= 3) {
-      // Frequently used -> bump to front
-      const idx = deck.indexOf(moveId);
+    let learnedNew = false;
+
+    if (!deck.includes(cleanId)) {
+      if (deck.length >= MAX_DECK) deck.shift();
+      deck.push(cleanId);
+      learnedNew = true;
+      this._save(); // Save immediately when a brand-new move enters the 3-slot deck
+    } else if (used[cleanId] >= 3) {
+      const idx = deck.indexOf(cleanId);
       if (idx > 0) {
         deck.splice(idx, 1);
-        deck.unshift(moveId);
+        deck.unshift(cleanId);
       }
     }
+
     this.data.lastUpdated = Date.now();
     this._markDirty();
+    return { learnedNew, deck: this.getDeck() };
   }
 
   recordAction(actionType) {
     const h = this.data.habits;
     h.totalActions = (h.totalActions || 0) + 1;
     if (actionType === 'block') {
-      // rolling average
       h.blockRatio = h.blockRatio * 0.85 + 1 * 0.15;
     } else if (actionType === 'attack') {
       h.blockRatio = h.blockRatio * 0.85;
@@ -98,6 +98,14 @@ class CopyNinjaMemory {
     return this.data.deck.slice();
   }
 
+  hasCopied(moveId) {
+    return this.data.deck.includes((moveId || '').toLowerCase());
+  }
+
+  getLatestCopiedMove() {
+    return this.data.deck.length ? this.data.deck[this.data.deck.length - 1] : null;
+  }
+
   getHabits() {
     return { ...this.data.habits };
   }
@@ -109,7 +117,6 @@ class CopyNinjaMemory {
     return entries.map(([id, count]) => ({ id, count }));
   }
 
-  // Enemy counter-strategy recommendation
   recommendCounter() {
     const h = this.data.habits;
     const out = [];

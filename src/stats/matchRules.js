@@ -1,6 +1,7 @@
 // KAGE FLASH — Match & Round Rules Manager
-// 1v1 / 1v2 modes, Best-of-3 rounds, 99s timer, 0.8s KO slow-mo finish,
-// round carry-over progression, and Practice Dojo protection.
+// Best-of-3 enforcement: Match ends ONLY at 2 round wins (roundWins >= 2).
+// Properly transitions Round 2 (1-1 tie) -> Round 3 (FINAL ROUND), resets HP to 1000
+// & fighter positions while preserving Form Evolution carry-over, and skips KO in DOJO mode.
 
 import { CONST } from '../core/constants.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
@@ -19,7 +20,7 @@ export class MatchRules {
     this.roundEndTimer = 0;
     this.matchEnded = false;
     this.lastRoundWinner = null;
-    this.totalRounds = 0;
+    this.totalRounds = 3;
     this._initialized = false;
     this._unsubs = [];
   }
@@ -47,16 +48,16 @@ export class MatchRules {
     this.roundWins = { player: 0, enemy: 0 };
     this.matchEnded = false;
     this.lastRoundWinner = null;
-    this.totalRounds = this.config.bestOf;
+    this.totalRounds = this.config.bestOf || 3;
     stateMachine.setMode(this.mode, { ...opts });
     bus.emit('match:start', { mode: this.mode, config: this.config });
     this.startRound();
   }
 
   startRound() {
-    this.roundTimer = this.config.timerSec;
+    this.roundTimer = this.config.timerSec || 99;
     this.roundActive = false;
-    this.roundIntroTimer = COMBAT_BALANCE.MATCH.ROUND_INTRO_TIME;
+    this.roundIntroTimer = COMBAT_BALANCE.MATCH.ROUND_INTRO_TIME ?? 1.1;
     this.roundEndTimer = 0;
 
     const isFinal = this.isFinalRound();
@@ -66,14 +67,15 @@ export class MatchRules {
     bus.emit(CONST.EVENTS.ROUND_START, {
       round: this.round,
       timer: this.roundTimer,
-      isFinalRound: isFinal
+      isFinalRound: isFinal,
+      roundWins: { ...this.roundWins }
     });
     bus.emit(CONST.EVENTS.SFX, { id: 'round_start' });
   }
 
   isFinalRound() {
-    const need = Math.ceil(this.config.bestOf / 2);
-    return this.roundWins.player === need - 1 && this.roundWins.enemy === need - 1;
+    const need = 2;
+    return (this.round === 3) || (this.roundWins.player === need - 1 && this.roundWins.enemy === need - 1);
   }
 
   handleKO(winner) {
@@ -93,10 +95,10 @@ export class MatchRules {
     if (winner === 'player') this.roundWins.player++;
     else if (winner === 'enemy') this.roundWins.enemy++;
 
-    const need = Math.ceil(this.config.bestOf / 2);
-    const matchOver = this.roundWins.player >= need || this.roundWins.enemy >= need;
+    // Best-of-3: match ends ONLY when a fighter reaches 2 round wins
+    const winsNeeded = 2;
+    const matchOver = this.roundWins.player >= winsNeeded || this.roundWins.enemy >= winsNeeded;
 
-    // 0.8s KO slow-motion finish + "K.O." banner
     bus.emit('hitstop:request', { duration: 0.8, scale: 0.22 });
     bus.emit('banner:show', {
       title: reason === 'timeout' ? 'TIME UP!' : 'K.O.',
@@ -121,7 +123,7 @@ export class MatchRules {
 
   _finishMatch() {
     if (this._isDojoMode()) return;
-    const winner = this.roundWins.player > this.roundWins.enemy ? 'player' : 'enemy';
+    const winner = this.roundWins.player >= 2 || this.roundWins.player > this.roundWins.enemy ? 'player' : 'enemy';
     bus.emit(CONST.EVENTS.MATCH_END, {
       winner,
       mode: this.mode,
@@ -132,8 +134,12 @@ export class MatchRules {
 
   nextRound() {
     if (this.matchEnded || this._isDojoMode()) return;
-    this.round++;
-    // Reset positions & restore HP while preserving evolved Form (carry-over)
+    if (this.roundWins.player >= 2 || this.roundWins.enemy >= 2) {
+      this.matchEnded = true;
+      this._finishMatch();
+      return;
+    }
+    this.round = Math.min(3, this.round + 1);
     bus.emit('round:reset', { round: this.round });
     this.startRound();
   }
@@ -161,7 +167,6 @@ export class MatchRules {
     }
 
     if (this.roundEndTimer > 0) {
-      // Advance roundEndTimer smoothly even during KO slow-motion
       this.roundEndTimer -= Math.max(dt, 0.016);
       if (this.roundEndTimer <= 0) {
         this.roundEndTimer = 0;

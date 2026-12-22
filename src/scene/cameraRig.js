@@ -1,6 +1,7 @@
-// KAGE FLASH — Shadow Fight 2 Eye-Level 2.5D Duel Camera
-// Eye-level horizontal framing (flat floor silhouette line), smooth midpoint tracking,
-// dynamic distance & combo zoom, subtle impact shake, and 35° cinematic finisher/clash tilt.
+// KAGE FLASH — Cinematic Anime Spline Camera Rig
+// Eye-level 2.5D Shadow Fight 2 framing + CatmullRomCurve3 spline camera orbits,
+// 35° Z-axis Dutch roll tilt, smooth FOV stretch (50° -> 43° -> 62° -> 50°),
+// 0.14s Teleport Whip-Pan, low-angle Animal Summons, and screen-edge anime speedLines.
 
 import * as THREE from 'three';
 import { CONST } from '../core/constants.js';
@@ -15,14 +16,16 @@ export class CameraRig {
     this.playerRef = null;
     this.enemiesRef = null;
 
-    this.mode = 'title'; // 'title' | 'duel' | 'finisher' | 'clash'
+    this.mode = 'title'; // 'title' | 'duel' | 'spline' | 'summon' | 'finisher' | 'clash'
+    this.modeTimer = 0;
+    this.modeDuration = 1.0;
+
     this.finisherTimer = 0;
     this.finisherDuration = 1.4;
     this.finisherTiltTarget = 0;
     this.finisherTarget = new THREE.Vector3();
     this.clashTimer = 0;
 
-    // Shadow Fight 2 eye-level constants
     this.EYE_HEIGHT = 1.65;
     this.LOOK_HEIGHT = 1.52;
     this.DUEL_DIST_MIN = 7.4;
@@ -33,7 +36,19 @@ export class CameraRig {
     this.currentDist = 9.0;
     this.currentFov = this.DUEL_FOV;
     this.currentTilt = 0;
-    this.comboZoom = 0; // Dynamic punch-in on hits/combos
+    this.comboZoom = 0;
+
+    this.whipTimer = 0;
+    this.whipDuration = 0.14;
+
+    // Spline camera state driven by Great Rasgan timeline
+    this.splineCurve = null;
+    this.splineProgress = 0;
+    this.splineRoll = 0;
+    this.splineFov = 50;
+    this.splineLookAt = new THREE.Vector3();
+
+    this.speedLines = null;
 
     this._tmpPos = new THREE.Vector3();
     this._tmpTarget = new THREE.Vector3();
@@ -50,6 +65,8 @@ export class CameraRig {
     this.camera.lookAt(0, this.LOOK_HEIGHT, 0);
     this.camera.updateProjectionMatrix();
 
+    this._buildSpeedLines();
+
     const E = CONST.EVENTS;
     bus.on(E.HIT_LANDED, (d) => {
       this.comboZoom = Math.min(1.15, this.comboZoom + (d?.heavy ? 0.65 : 0.35));
@@ -57,19 +74,82 @@ export class CameraRig {
     bus.on(E.GREAT_STEP, (d) => {
       this.comboZoom = Math.min(1.35, this.comboZoom + (d?.heavy ? 0.75 : 0.4));
     });
-    bus.on(E.TELEPORT_FLASH, () => {
-      this.comboZoom = Math.min(1.0, this.comboZoom + 0.35);
+
+    const triggerWhip = () => this.triggerTeleportWhipPan();
+    bus.on(E.TELEPORT_FLASH, triggerWhip);
+    bus.on('camera:teleport_flash', triggerWhip);
+
+    bus.on('animal:summon', (d) => this.triggerSummon(1.05, d?.ctx?.player?.position));
+    bus.on('camera:summon', (d) => this.triggerSummon(d?.duration || 1.05, d?.focusPos));
+    bus.on('camera:speedlines', ({ visible } = {}) => this.setSpeedLines(!!visible));
+    bus.on('camera:finisher', (d) => {
+      if (this.mode !== 'spline') {
+        this.triggerFinisher(d?.duration || 1.3, d?.tiltDeg ?? 35, d?.focusPos);
+      }
     });
-    bus.on(E.GREAT_START, () => this.triggerFinisher(1.6, 22));
+
+    bus.on(E.GREAT_START, () => {
+      if (this.mode !== 'spline') this.triggerFinisher(1.6, 24);
+    });
     bus.on(E.GREAT_END, () => this.endFinisher());
     bus.on(E.CLASH_START, (d) => this.triggerClash(d?.pos, 2.4));
     bus.on(E.CLASH_END, () => this.endFinisher());
-    bus.on('finisher:impact', (d) => this.triggerFinisher(1.15, 35, d?.pos));
-    bus.on(E.FORM_EVOLVE, () => this.triggerFinisher(1.2, 18));
+    bus.on('finisher:impact', (d) => {
+      if (this.mode !== 'spline') this.triggerFinisher(1.25, 35, d?.pos);
+    });
+    bus.on(E.FORM_EVOLVE, () => this.triggerFinisher(1.2, 20));
     bus.on(E.STATE_CHANGE, ({ state }) => {
       if (state === STATES.TITLE) this.mode = 'title';
       else if (state === STATES.PLAYING || state === STATES.DOJO) this.mode = 'duel';
+      this.setSpeedLines(false);
     });
+  }
+
+  _buildSpeedLines() {
+    if (!this.camera || this.speedLines) return;
+    const count = 44;
+    const positions = new Float32Array(count * 6);
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.08;
+      const rIn = 1.55 + Math.random() * 0.45;
+      const rOut = 3.4;
+      positions[i * 6] = Math.cos(a) * rIn;
+      positions[i * 6 + 1] = Math.sin(a) * rIn;
+      positions[i * 6 + 2] = -3.2;
+      positions[i * 6 + 3] = Math.cos(a) * rOut;
+      positions[i * 6 + 4] = Math.sin(a) * rOut;
+      positions[i * 6 + 5] = -3.2;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.LineBasicMaterial({
+      color: 0x99ecff,
+      transparent: true,
+      opacity: 0.58,
+      depthTest: false
+    });
+    this.speedLines = new THREE.LineSegments(geo, mat);
+    this.speedLines.visible = false;
+    this.camera.add(this.speedLines);
+  }
+
+  setSpeedLines(v) {
+    if (this.speedLines) this.speedLines.visible = !!v;
+  }
+
+  beginSpline(curve, lookTarget) {
+    this.mode = 'spline';
+    this.splineCurve = curve;
+    this.splineProgress = 0;
+    this.splineRoll = 0;
+    this.splineFov = this.currentFov;
+    if (lookTarget) this.splineLookAt.copy(lookTarget);
+  }
+
+  endSpline() {
+    this.splineCurve = null;
+    this.setSpeedLines(false);
+    this.mode = stateMachine.is(STATES.PLAYING, STATES.DOJO) ? 'duel' : 'title';
   }
 
   setEntities(playerRef, enemiesRef) {
@@ -77,7 +157,23 @@ export class CameraRig {
     this.enemiesRef = enemiesRef;
   }
 
+  triggerTeleportWhipPan() {
+    this.whipDuration = 0.14;
+    this.whipTimer = 0.14;
+    this.comboZoom = Math.min(1.0, this.comboZoom + 0.35);
+  }
+
+  triggerSummon(duration = 1.05, focusPos = null) {
+    if (this.mode === 'spline') return;
+    this.mode = 'summon';
+    this.modeDuration = duration;
+    this.modeTimer = duration;
+    if (focusPos) this.finisherTarget.copy(focusPos);
+    else if (this.playerRef) this.finisherTarget.copy(this.playerRef.position);
+  }
+
   triggerFinisher(duration = 1.4, tiltDeg = 35, focusPos = null) {
+    if (this.mode === 'spline') return;
     this.mode = 'finisher';
     this.finisherTimer = duration;
     this.finisherDuration = duration;
@@ -91,6 +187,9 @@ export class CameraRig {
 
   endFinisher() {
     this.finisherTimer = 0;
+    this.modeTimer = 0;
+    this.splineCurve = null;
+    this.setSpeedLines(false);
     this.mode = stateMachine.is(STATES.PLAYING, STATES.DOJO) ? 'duel' : 'title';
   }
 
@@ -105,7 +204,6 @@ export class CameraRig {
     const pPos = this.playerRef?.position || new THREE.Vector3(startX, 0, 0);
     const aliveEnemies = (this.enemiesRef || []).filter((e) => e && e.alive !== false);
 
-    // Slight vertical follow only when fighters jump high, keeping floor flat at bottom
     let maxY = pPos.y || 0;
 
     if (aliveEnemies.length === 0) {
@@ -139,24 +237,69 @@ export class CameraRig {
     if (!this.camera) return;
     cameraShake.update(rawDt);
 
-    // Decay combo punch-in smoothly
+    if (this.speedLines && this.speedLines.visible) {
+      this.speedLines.rotation.z += rawDt * 8.0;
+    }
+
     if (this.comboZoom > 0) {
       this.comboZoom = Math.max(0, this.comboZoom - rawDt * 1.45);
     }
 
     const cam = this.camera;
     const C = CONST.CAMERA || {};
+
+    // CatmullRomCurve3 spline camera mode (Great Rasgan 4-beat anime movie sequence)
+    if (this.mode === 'spline' && this.splineCurve) {
+      const pt = this.splineCurve.getPoint(THREE.MathUtils.clamp(this.splineProgress, 0, 1));
+      cam.position.copy(pt);
+      cam.position.x += cameraShake.offset.x;
+      cam.position.y += cameraShake.offset.y;
+      cam.position.z += cameraShake.offset.z;
+      this.lookAt.lerp(this.splineLookAt, Math.min(1, rawDt * 16));
+      cam.lookAt(this.lookAt);
+      const totalRoll = cameraShake.offset.roll + this.splineRoll;
+      if (Math.abs(totalRoll) > 0.0004) cam.rotateZ(totalRoll);
+      if (Math.abs(cam.fov - this.splineFov) > 0.02) {
+        cam.fov = this.splineFov;
+        this.currentFov = this.splineFov;
+        cam.updateProjectionMatrix();
+      }
+      return;
+    }
+
     let targetDist = this.DUEL_DIST_MIN;
     let targetFov = this.DUEL_FOV;
     let targetTilt = 0;
+    let glideSpeed = 9.0;
+
+    let whipFovBoost = 0;
+    if (this.whipTimer > 0) {
+      this.whipTimer = Math.max(0, this.whipTimer - rawDt);
+      const u = 1 - this.whipTimer / this.whipDuration;
+      whipFovBoost = 8 + Math.sin(u * Math.PI) * 12;
+      glideSpeed = 26.0;
+    }
 
     if (this.mode === 'title' || stateMachine.is(STATES.TITLE, STATES.VS_LOADOUT, STATES.MATCH_END)) {
-      // Slow horizontal SF2 silhouette showcase pan across the dojo
       const t = performance.now() * 0.00022;
       this._tmpLook.set(Math.sin(t) * 1.6, this.LOOK_HEIGHT + 0.15, -2.5);
       this._tmpPos.set(Math.sin(t) * 3.8, this.EYE_HEIGHT + 0.1, 10.6 + Math.cos(t) * 0.7);
       targetFov = 42;
-      targetTilt = 0;
+    } else if (this.mode === 'summon') {
+      this.modeTimer -= rawDt;
+      if (this.modeTimer <= 0) this.endFinisher();
+      this._getDuelFocus(this._tmpTarget, this._tmpLook);
+      this._tmpLook.y = 1.95;
+      const yaw = THREE.MathUtils.degToRad(12);
+      const dist = 6.4;
+      this._tmpPos.set(
+        this._tmpLook.x + Math.sin(yaw) * dist,
+        this.EYE_HEIGHT - 0.35,
+        this._tmpLook.z + Math.cos(yaw) * dist - 2.0
+      );
+      targetFov = 48;
+      targetTilt = -0.05;
+      glideSpeed = 11.0;
     } else if (this.mode === 'clash') {
       this.clashTimer -= rawDt;
       if (this.clashTimer <= 0) this.endFinisher();
@@ -175,18 +318,18 @@ export class CameraRig {
       if (p.lengthSq() > 0.01) this._tmpLook.lerp(p, 0.72);
       this._tmpLook.y = 1.48;
 
-      const sideAngle = 0.42 * (1 - k * 0.35);
-      const dist = (C.DIST_ZOOM_MIN || 5.8) + k * 0.85;
+      const orbitAngle = THREE.MathUtils.degToRad(35) * (0.4 + 0.6 * (1 - k));
+      const dist = (C.DIST_ZOOM_MIN || 5.4) + k * 0.75;
       this._tmpPos.set(
-        this._tmpLook.x + Math.sin(sideAngle) * dist * 0.45,
-        this.EYE_HEIGHT - 0.08,
-        this._tmpLook.z + Math.cos(sideAngle) * dist
+        this._tmpLook.x + Math.sin(orbitAngle) * dist,
+        this.EYE_HEIGHT - 0.05,
+        this._tmpLook.z + Math.cos(orbitAngle) * dist
       );
-      targetFov = (C.FOV_FINISHER || 48) + k * 3.5;
-      targetTilt = (this.finisherTiltTarget || THREE.MathUtils.degToRad(35)) * (0.5 + 0.5 * (1 - k * 0.35));
+      targetFov = (C.FOV_FINISHER || 48) + k * 4.0;
+      targetTilt = (this.finisherTiltTarget || THREE.MathUtils.degToRad(35)) * (0.42 + 0.58 * (1 - k * 0.35));
       targetDist = dist;
+      glideSpeed = 12.0;
     } else {
-      // TRUE SHADOW FIGHT 2 EYE-LEVEL 2.5D SIDE CAMERA
       const spanX = this._getDuelFocus(this._tmpTarget, this._tmpLook);
       const aliveCount = (this.enemiesRef || []).filter((e) => e && e.alive !== false).length;
       const crowdPad = aliveCount > 1 ? 1.25 : 0;
@@ -195,28 +338,25 @@ export class CameraRig {
       const baseDist = THREE.MathUtils.lerp(this.DUEL_DIST_MIN, this.DUEL_DIST_MAX, spanNorm) + crowdPad;
       targetDist = Math.max(5.9, baseDist - this.comboZoom);
 
-      // Keep camera & lookAt horizontally level so floor is a crisp flat silhouette line
       const eyeY = this.EYE_HEIGHT + (this._tmpLook.y - this.LOOK_HEIGHT) * 0.75;
       this._tmpPos.set(
         this._tmpLook.x,
         eyeY,
         this._tmpLook.z + targetDist
       );
-      targetFov = this.DUEL_FOV - this.comboZoom * 2.0;
+      targetFov = this.DUEL_FOV - this.comboZoom * 2.0 + whipFovBoost;
       targetTilt = 0;
     }
 
-    // Smooth exponential damping
-    const posK = 1 - Math.exp(-rawDt * 9.0);
-    const distK = 1 - Math.exp(-rawDt * 6.5);
+    const posK = 1 - Math.exp(-rawDt * glideSpeed);
+    const distK = 1 - Math.exp(-rawDt * 7.0);
     this.currentDist += (targetDist - this.currentDist) * distK;
-    this.currentFov += (targetFov - this.currentFov) * Math.min(1, rawDt * 8.5);
-    this.currentTilt += (targetTilt - this.currentTilt) * Math.min(1, rawDt * 7.5);
+    this.currentFov += (targetFov - this.currentFov) * Math.min(1, rawDt * 12.0);
+    this.currentTilt += (targetTilt - this.currentTilt) * Math.min(1, rawDt * 8.5);
 
     cam.position.lerp(this._tmpPos, posK);
     this.lookAt.lerp(this._tmpLook, posK);
 
-    // Non-destructive trauma shake offset
     cam.position.x += cameraShake.offset.x;
     cam.position.y += cameraShake.offset.y;
     cam.position.z += cameraShake.offset.z;

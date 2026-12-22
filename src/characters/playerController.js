@@ -1,9 +1,9 @@
 // KAGE FLASH — Player Duel Controller
-// Mixamo FBX 1.25x attack triggers, round-start position reset (preserving Form Evolution),
-// fast 0.06s hit reaction crossfade, afterimage speed-ghosts on dash/teleport, and optional GLB loader.
+// Supports reliable Joystick UP / Space / W jump(), Crouch/Sweep modifier (ny < -0.42),
+// snappy 1.75x kicks & 1.65x punches/slashes, G Form Evolve, and Mixamo FBX / GLB support.
 
 import * as THREE from 'three';
-import { GLTFLoader } from 'three-stdlib';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { CONST } from '../core/constants.js';
 import { bus } from '../core/eventBus.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
@@ -46,21 +46,18 @@ export class PlayerController {
     this.glbMixer = null;
     this._time = 0;
 
-    // Fast 0.06s hit reaction snap-back on damage
     bus.on(CONST.EVENTS.PLAYER_DAMAGED || 'player:damaged', () => {
       if (!this.blocking && this.state !== 'ko') {
         this.externalAnim = false;
-        this.anim.play('hit', { force: true, lock: true, fade: 0.06, timeScale: 1.15 });
+        this.anim.play('hit', { force: true, lock: true, fade: 0.06, timeScale: 1.25 });
         this.rig.flashHit?.();
       }
     });
 
-    // Spawn afterimage ghost on teleport / shadow step
     bus.on(CONST.EVENTS.TELEPORT_FLASH || 'teleport:flash', () => {
       this.rig.spawnAfterimage?.();
     });
 
-    // Reset player position between rounds while preserving Form Evolution
     bus.on(CONST.EVENTS.ROUND_START, () => {
       this.reset(CONST.ARENA.PLAYER_START_X);
     });
@@ -105,6 +102,26 @@ export class PlayerController {
     } catch {
       return null;
     }
+  }
+
+  jump() {
+    if (this.attackLock > 0 || this.state === 'ko') return false;
+    if (this.grounded) {
+      this.velocity.y = CONST.PHYSICS.JUMP_SPEED;
+      this.grounded = false;
+      this.crouching = false;
+      this.anim.play('jump', { force: true });
+      return true;
+    }
+    if (this.airJumpsLeft > 0) {
+      this.airJumpsLeft--;
+      this.velocity.y = CONST.PHYSICS.JUMP_SPEED * 0.85;
+      this.iFrames = Math.max(this.iFrames, 0.12);
+      this.rig.spawnAfterimage?.();
+      this.anim.play('jump', { force: true });
+      return true;
+    }
+    return false;
   }
 
   setEnemies(list) {
@@ -201,6 +218,10 @@ export class PlayerController {
       this.cycleTarget();
     }
 
+    if (inputManager.wasPressed('evolve')) {
+      bus.emit('ui:form_evolve_click');
+    }
+
     if (this.target) {
       const tp = this.target.position || { x: 0, z: 0 };
       const dx = tp.x - this.position.x;
@@ -225,19 +246,20 @@ export class PlayerController {
       this.rig.spawnAfterimage?.();
     }
 
-    // Punch / Slash -> 1.25x Mixamo playback
+    // Punch / Slash -> 1.65x snappy Mixamo playback
     if (punchPressed && this.attackLock <= 0) {
       this.comboStep = this.comboStep >= 4 ? 1 : this.comboStep + 1;
       this.comboWindow = 0.72;
-      this.attackLock = 0.24;
-      const dirY = mv.y < -0.5 ? 'down' : mv.y > 0.5 ? 'up' : 'neutral';
+      this.attackLock = 0.17;
+      const dirY = mv.y < -0.42 ? 'down' : mv.y > 0.42 ? 'up' : 'neutral';
       const moveType = dirY === 'up' ? 'uppercut' : dirY === 'down' ? 'sweep' : (this.comboStep >= 3 ? 'slash' : 'punch');
 
       if (this.rig.fbxReady) {
         this.anim.play(moveType === 'sweep' ? 'kick_low' : (moveType === 'slash' ? 'slash' : 'punch'), {
           force: true,
           lock: true,
-          timeScale: 1.25
+          timeScale: moveType === 'sweep' ? 1.75 : 1.65,
+          fade: 0.08
         });
       }
       bus.emit('player:melee_input', {
@@ -251,17 +273,18 @@ export class PlayerController {
       });
     }
 
-    // Kick -> 1.25x Mixamo kick_high or kick_low
+    // Kick -> 1.75x explosive Shadow Fight 2 kick_high / kick_low
     if (kickPressed && this.attackLock <= 0) {
-      this.attackLock = 0.28;
-      const dirY = mv.y < -0.5 ? 'down' : 'neutral';
+      this.attackLock = 0.22;
+      const dirY = mv.y < -0.42 ? 'down' : 'neutral';
       const moveType = dirY === 'down' ? 'sweep' : (!this.grounded ? 'air_kick' : 'kick');
 
       if (this.rig.fbxReady) {
         this.anim.play(moveType === 'sweep' ? 'kick_low' : 'kick_high', {
           force: true,
           lock: true,
-          timeScale: 1.25
+          timeScale: 1.75,
+          fade: 0.08
         });
       }
       bus.emit('player:melee_input', {
@@ -322,7 +345,7 @@ export class PlayerController {
     if (this.attackLock <= 0 && (!this.externalAnim || this.rig.fbxReady)) {
       this.velocity.x += (targetVx - this.velocity.x) * Math.min(1, dt * CONST.PHYSICS.GROUND_FRICTION);
       const targetZ = THREE.MathUtils.clamp(
-        (this.position.z || 0) + mv.y * 1.6 * dt,
+        (this.position.z || 0) + mv.y * 1.4 * dt,
         -CONST.ARENA.BOUNDARY_Z + 0.8,
         CONST.ARENA.BOUNDARY_Z - 0.8
       );
@@ -331,21 +354,12 @@ export class PlayerController {
       this.velocity.x *= Math.pow(0.02, dt);
     }
 
-    if (inputManager.wasPressed(CONST.ACTIONS.MOVE_UP) && this.attackLock <= 0) {
-      if (this.grounded) {
-        this.velocity.y = CONST.PHYSICS.JUMP_SPEED;
-        this.grounded = false;
-        this.anim.play('jump', { force: true });
-      } else if (this.airJumpsLeft > 0) {
-        this.airJumpsLeft--;
-        this.velocity.y = CONST.PHYSICS.JUMP_SPEED * 0.85;
-        this.iFrames = Math.max(this.iFrames, 0.12);
-        this.rig.spawnAfterimage?.();
-        this.anim.play('jump', { force: true });
-      }
+    // Reliable Jump from Keyboard (W / Up / Space) OR Virtual Joystick UP (ny > 0.42)
+    if (inputManager.wasPressed(CONST.ACTIONS.MOVE_UP)) {
+      this.jump();
     }
 
-    this.crouching = this.grounded && mv.y < -0.55 && this.attackLock <= 0 && !this.blocking;
+    this.crouching = this.grounded && mv.y < -0.42 && this.attackLock <= 0 && !this.blocking;
 
     this.velocity.y -= CONST.PHYSICS.GRAVITY * dt;
     this.position.x += this.velocity.x * dt;

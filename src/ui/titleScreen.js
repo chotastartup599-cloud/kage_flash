@@ -1,16 +1,20 @@
-// KAGE FLASH — Title Screen + Mode Select + VS Loadout Screen
-// Shadow Fight style dark slanted UI. Emits events for starting 1v1, 1v2, Ladder, Dojo, Combo Lab, Scroll.
+// KAGE FLASH — Title Screen + Mode Select + VS Loadout + Armory + Controls & Pro Tricks Modal + Fullscreen
+// Dark-gold Shadow Fight style UI with [ ? CONTROLS ] guide & [ ⛶ FULLSCREEN ] Chrome landscape lock.
 
 import { CONST } from '../core/constants.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
 import { bus } from '../core/eventBus.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
 import { LADDER_STAGES } from '../ai/ladderData.js';
+import { ARMORY_WEAPONS, getEquippedWeapon, setEquippedWeapon } from '../characters/fighterRig.js';
+import { toggleMobileFullscreen } from './touchControls.js';
 
 export class TitleScreen {
   constructor() {
     this.root = null;
     this.vsRoot = null;
+    this.armoryModal = null;
+    this.controlsModal = null;
     this._initialized = false;
     this._unsubs = [];
     this._selectedStage = 1;
@@ -21,19 +25,28 @@ export class TitleScreen {
     this._initialized = true;
     this._injectStyles();
 
-    // Title overlay
     this.root = document.createElement('div');
     this.root.id = 'kf-title';
     this.root.className = 'kf-overlay';
     this.root.innerHTML = `
       <div class="kf-title-card">
+        <div class="kf-top-actions">
+          <button class="kf-pill-btn" data-open-controls>? CONTROLS</button>
+          <button class="kf-pill-btn" data-toggle-fs>⛶ FULLSCREEN</button>
+        </div>
+
         <h1 class="kf-logo">KAGE FLASH</h1>
         <p class="kf-sub">SHINOBI & ELEMENTAL DUEL</p>
+
+        <div class="kf-equipped-pill" data-equipped-pill>
+          EQUIPPED: <b>${getEquippedWeapon().name.toUpperCase()}</b>
+        </div>
 
         <div class="kf-menu">
           <button class="kf-btn primary" data-mode="1v1">1v1 DUEL</button>
           <button class="kf-btn" data-mode="1v2">1v2 SURVIVAL</button>
           <button class="kf-btn" data-mode="ladder">SHINOBI LADDER (6 STAGES)</button>
+          <button class="kf-btn armory" data-mode="armory">⚔ ARMORY (WEAPONS)</button>
           <button class="kf-btn" data-mode="dojo">PRACTICE DOJO</button>
           <button class="kf-btn" data-mode="combolab">COMBO LAB</button>
           <button class="kf-btn" data-mode="scroll">SHINOBI SCROLL</button>
@@ -45,10 +58,73 @@ export class TitleScreen {
           <button class="kf-btn small" data-close-ladder>BACK</button>
         </div>
       </div>
+
+      <div class="kf-armory-modal kf-hidden" data-armory-modal>
+        <div class="kf-armory-box">
+          <h2>SHINOBI ARMORY</h2>
+          <p class="kf-armory-sub">SELECT YOUR SIGNATURE WEAPON</p>
+          <div class="kf-armory-grid" data-armory-grid></div>
+          <button class="kf-btn primary small" data-close-armory>CONFIRM & CLOSE</button>
+        </div>
+      </div>
     `;
     parentEl.appendChild(this.root);
 
-    // VS Screen overlay
+    this.controlsModal = document.createElement('div');
+    this.controlsModal.id = 'kf-controls-modal';
+    this.controlsModal.className = 'kf-armory-modal kf-hidden';
+    this.controlsModal.innerHTML = `
+      <div class="kf-armory-box kf-controls-box">
+        <h2>CONTROLS & PRO TRICKS</h2>
+        <p class="kf-armory-sub">SHADOW FIGHT 2 DIRECTIONAL MATRIX + LAPTOP KEYMAP</p>
+
+        <div class="kf-ctrl-grid">
+          <div class="kf-ctrl-card">
+            <h4>⌨ LAPTOP KEYBOARD & MOUSE</h4>
+            <ul>
+              <li><b>A / D</b> or <b>← / →</b> : Move Left / Right</li>
+              <li><b>W / ↑ / Space</b> : Jump | <b>S / ↓</b> : Crouch</li>
+              <li><b>J</b> or <b>Left-Click</b> : ATK (Punch / Blade)</li>
+              <li><b>K</b> or <b>Right-Click</b> : KICK (<b>Hold</b> = Block)</li>
+              <li><b>L / E</b> : Kunai / Yellow Flash (TP)</li>
+              <li><b>U / Q</b> : Cycle 5 Elements (ELM)</li>
+              <li><b>I / C</b> : Shadow Clone (SHD)</li>
+              <li><b>O / R / F</b> : GREAT Finisher | <b>G</b> : EVOLVE</li>
+            </ul>
+          </div>
+
+          <div class="kf-ctrl-card">
+            <h4>🥋 8-MOVE DIRECTIONAL MATRIX</h4>
+            <ul>
+              <li><b>Neutral + ATK</b> : 3-Hit Punch / Sword Combo</li>
+              <li><b>Forward + ATK</b> : Lunging Thrust Dash</li>
+              <li><b>Down + ATK</b> : Rising Uppercut Launcher</li>
+              <li><b>Up (Air) + ATK</b> : Air Downward Cleave</li>
+              <li><b>Neutral + KICK</b> : Fast Mid Roundhouse</li>
+              <li><b>Forward + KICK</b> : High Face Kick (Head Hit)</li>
+              <li><b>Up (Air) + KICK</b> : Flying Dragon Jump Kick</li>
+              <li><b>Down + KICK</b> : Low Ankle Sweep (Knockdown!)</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="kf-ctrl-card full">
+          <h4>⚡ PRO SHINOBI TRICKS</h4>
+          <p>
+            <b>2x TP (Kunai Mark):</b> Tap <b>TP</b> to throw Hiraishin Kunai, tap <b>TP</b> again to <b>Yellow Flash</b> behind enemy!<br/>
+            <b>Hold K (Parry):</b> Hold <b>KICK</b> to block; tap right before impact for a <b>Perfect Parry (+15 Energy)</b>!<br/>
+            <b>2x SHD (Kawarimi):</b> Double-tap <b>SHD</b> to swap places with your Shadow Clone!<br/>
+            <b>Small Rasgan:</b> Even with <b>0 GREAT Charges</b>, press <b>GREAT</b> at <b>≥35 Energy</b> to launch a fast Mini Rasgan!
+          </p>
+        </div>
+
+        <button class="kf-btn primary small" data-close-controls>GOT IT — FIGHT!</button>
+      </div>
+    `;
+    parentEl.appendChild(this.controlsModal);
+
+    this.armoryModal = this.root.querySelector('[data-armory-modal]');
+
     this.vsRoot = document.createElement('div');
     this.vsRoot.id = 'kf-vs';
     this.vsRoot.className = 'kf-overlay kf-hidden';
@@ -57,6 +133,7 @@ export class TitleScreen {
         <div class="kf-vs-side left">
           <h2>YOU</h2>
           <p data-vs-mode>1v1 DUEL</p>
+          <small data-vs-weapon style="display:block;margin-top:6px;color:#ffd166;letter-spacing:1.5px;"></small>
         </div>
         <div class="kf-vs-mid">VS</div>
         <div class="kf-vs-side right">
@@ -67,6 +144,7 @@ export class TitleScreen {
     `;
     parentEl.appendChild(this.vsRoot);
 
+    this._renderArmory();
     this._bind();
   }
 
@@ -83,20 +161,36 @@ export class TitleScreen {
       }
       .kf-overlay.kf-hidden { display: none !important; }
       .kf-title-card {
-        width: min(460px, 92vw); text-align: center; padding: 26px 24px;
+        width: min(460px, 92vw); max-height: 92vh; overflow-y: auto; text-align: center; padding: 18px 22px;
         background: rgba(8, 14, 20, 0.92); border: 1px solid #ffd166;
         border-radius: 14px; box-shadow: 0 0 36px rgba(255, 140, 66, 0.25);
       }
+      .kf-top-actions {
+        display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px;
+      }
+      .kf-pill-btn {
+        font-family: inherit; font-size: 11px; font-weight: 800; letter-spacing: 1.2px;
+        padding: 5px 10px; border-radius: 6px; cursor: pointer;
+        background: rgba(255, 209, 102, 0.1); color: #ffd166;
+        border: 1px solid rgba(255, 209, 102, 0.5);
+      }
+      .kf-pill-btn:hover { background: rgba(255, 209, 102, 0.25); }
       .kf-logo {
-        font-family: 'Cinzel', serif; font-size: clamp(34px, 6vw, 54px);
+        font-family: 'Cinzel', serif; font-size: clamp(30px, 6vw, 48px);
         letter-spacing: 8px; color: #ffd166; margin: 0;
         text-shadow: 0 0 20px rgba(255, 107, 53, 0.65);
       }
-      .kf-sub { font-size: 12px; letter-spacing: 4px; color: #9ec5b5; margin: 6px 0 18px; }
-      .kf-menu { display: flex; flex-direction: column; gap: 9px; }
+      .kf-sub { font-size: 12px; letter-spacing: 4px; color: #9ec5b5; margin: 4px 0 10px; }
+      .kf-equipped-pill {
+        font-size: 11px; letter-spacing: 1.5px; color: #90e0ef; margin-bottom: 12px;
+        padding: 4px 10px; border-radius: 6px; background: rgba(0, 229, 255, 0.08);
+        border: 1px solid rgba(0, 229, 255, 0.3); display: inline-block;
+      }
+      .kf-equipped-pill b { color: #ffd166; }
+      .kf-menu { display: flex; flex-direction: column; gap: 7px; }
       .kf-btn {
-        font-family: inherit; font-size: 15px; font-weight: 800; letter-spacing: 1.5px;
-        padding: 12px 18px; cursor: pointer; color: #d0f5e4;
+        font-family: inherit; font-size: 14px; font-weight: 800; letter-spacing: 1.5px;
+        padding: 10px 16px; cursor: pointer; color: #d0f5e4;
         background: #121b22; border: 1px solid #2b4c44; border-radius: 8px;
         transform: skewX(-8deg); transition: transform 0.08s, background 0.12s;
       }
@@ -104,7 +198,10 @@ export class TitleScreen {
       .kf-btn.primary {
         color: #05070a; border: none; background: linear-gradient(90deg, #ffd166, #ff6b35);
       }
-      .kf-btn.small { font-size: 12px; padding: 8px 14px; margin-top: 8px; }
+      .kf-btn.armory {
+        border-color: #00e5ff; color: #90e0ef; background: rgba(0, 48, 64, 0.65);
+      }
+      .kf-btn.small { font-size: 12px; padding: 9px 16px; margin-top: 10px; }
       .kf-ladder-picker { margin-top: 14px; }
       .kf-ladder-picker.kf-hidden { display: none; }
       .kf-ladder-picker h3 { font-size: 12px; letter-spacing: 2px; color: #ffe066; margin: 0 0 8px; }
@@ -115,6 +212,58 @@ export class TitleScreen {
         border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; cursor: pointer;
       }
       .kf-stage-btn:hover { border-color: #ffd166; }
+
+      .kf-armory-modal {
+        position: fixed; inset: 0; z-index: 85;
+        display: flex; align-items: center; justify-content: center;
+        background: rgba(3, 5, 10, 0.88); backdrop-filter: blur(6px);
+        font-family: 'Rajdhani', sans-serif; color: #fff;
+      }
+      .kf-armory-modal.kf-hidden { display: none !important; }
+      .kf-armory-box {
+        width: min(640px, 94vw); max-height: 90vh; overflow-y: auto; padding: 20px;
+        background: #0b1118; border: 1px solid #ffd166; border-radius: 14px;
+        text-align: center; box-shadow: 0 0 34px rgba(255, 209, 102, 0.28);
+      }
+      .kf-controls-box { width: min(760px, 95vw); }
+      .kf-armory-box h2 {
+        font-family: 'Cinzel', serif; color: #ffd166; margin: 0 0 4px; letter-spacing: 3px;
+      }
+      .kf-armory-sub { font-size: 11px; letter-spacing: 2px; color: #9ec5b5; margin: 0 0 14px; }
+      .kf-armory-grid {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px;
+      }
+      .kf-weapon-card {
+        text-align: left; padding: 12px 14px; border-radius: 10px; cursor: pointer;
+        background: rgba(18, 28, 38, 0.85); border: 1px solid rgba(255,255,255,0.18);
+        transition: border-color 0.12s, transform 0.1s;
+      }
+      .kf-weapon-card:hover { transform: translateY(-2px); border-color: #ffd166; }
+      .kf-weapon-card.equipped {
+        border-color: #00e5ff; background: rgba(0, 62, 82, 0.52);
+        box-shadow: 0 0 16px rgba(0, 229, 255, 0.28);
+      }
+      .kf-weapon-card h4 { margin: 0 0 4px; font-size: 15px; color: #fff; }
+      .kf-weapon-card p { margin: 0 0 8px; font-size: 12px; color: #b7d7cc; }
+      .kf-weapon-tag {
+        display: inline-block; font-size: 10px; font-weight: 800; letter-spacing: 1.5px;
+        padding: 3px 8px; border-radius: 4px; background: #1e2d3a; color: #9ec5b5;
+      }
+      .kf-weapon-card.equipped .kf-weapon-tag { background: #00e5ff; color: #04070a; }
+
+      .kf-ctrl-grid {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 10px; text-align: left;
+      }
+      .kf-ctrl-card {
+        background: rgba(14, 22, 30, 0.88); border: 1px solid rgba(255, 209, 102, 0.3);
+        border-radius: 10px; padding: 12px 14px;
+      }
+      .kf-ctrl-card.full { margin-top: 10px; text-align: left; }
+      .kf-ctrl-card h4 { margin: 0 0 8px; font-size: 13px; letter-spacing: 1.5px; color: #ffd166; }
+      .kf-ctrl-card ul { margin: 0; padding-left: 16px; font-size: 12px; line-height: 1.6; color: #d6efe5; }
+      .kf-ctrl-card p { margin: 0; font-size: 12px; line-height: 1.65; color: #d6efe5; }
+      .kf-ctrl-card b { color: #ffe066; }
 
       .kf-vs-wrap {
         display: flex; align-items: center; justify-content: center; gap: 32px;
@@ -132,8 +281,52 @@ export class TitleScreen {
     document.head.appendChild(style);
   }
 
+  _renderArmory() {
+    const grid = this.root?.querySelector('[data-armory-grid]');
+    const pill = this.root?.querySelector('[data-equipped-pill] b');
+    if (!grid) return;
+
+    const equipped = getEquippedWeapon();
+    if (pill) pill.textContent = equipped.name.toUpperCase();
+
+    grid.innerHTML = '';
+    for (const w of Object.values(ARMORY_WEAPONS)) {
+      const isEq = w.id === equipped.id;
+      const card = document.createElement('div');
+      card.className = `kf-weapon-card ${isEq ? 'equipped' : ''}`;
+      card.innerHTML = `
+        <h4 style="color:#${w.color.toString(16).padStart(6, '0')}">${w.name}</h4>
+        <p>${w.desc}</p>
+        <span class="kf-weapon-tag">${isEq ? '✓ EQUIPPED' : 'EQUIP'}</span>
+      `;
+      card.addEventListener('click', () => {
+        setEquippedWeapon(w.id);
+        bus.emit(CONST.EVENTS.UI_CLICK, 'armory_equip');
+        this._renderArmory();
+      });
+      grid.appendChild(card);
+    }
+  }
+
+  openControls() {
+    this.controlsModal?.classList.remove('kf-hidden');
+  }
+
+  closeControls() {
+    this.controlsModal?.classList.add('kf-hidden');
+  }
+
   _bind() {
     this.root.addEventListener('click', (e) => {
+      if (e.target.closest('[data-open-controls]')) {
+        this.openControls();
+        return;
+      }
+      if (e.target.closest('[data-toggle-fs]')) {
+        toggleMobileFullscreen();
+        return;
+      }
+
       const btn = e.target.closest('[data-mode]');
       if (!btn) return;
       const mode = btn.dataset.mode;
@@ -148,6 +341,9 @@ export class TitleScreen {
         }, COMBAT_BALANCE.MATCH.VS_SCREEN_TIME * 1000);
       } else if (mode === 'ladder') {
         this._showLadderPicker();
+      } else if (mode === 'armory') {
+        this._renderArmory();
+        this.armoryModal?.classList.remove('kf-hidden');
       } else if (mode === 'dojo') {
         this.hide();
         bus.emit('game:enter_dojo');
@@ -157,6 +353,16 @@ export class TitleScreen {
         bus.emit('ui:open_scroll');
       }
     });
+
+    this.root.querySelector('[data-close-armory]')?.addEventListener('click', () => {
+      this.armoryModal?.classList.add('kf-hidden');
+    });
+
+    this.controlsModal?.querySelector('[data-close-controls]')?.addEventListener('click', () => {
+      this.closeControls();
+    });
+
+    bus.on('ui:open_controls', () => this.openControls());
 
     const closeLadder = this.root.querySelector('[data-close-ladder]');
     closeLadder?.addEventListener('click', () => {
@@ -199,8 +405,10 @@ export class TitleScreen {
     if (!this.vsRoot) return;
     const modeEl = this.vsRoot.querySelector('[data-vs-mode]');
     const enemyEl = this.vsRoot.querySelector('[data-vs-enemy]');
+    const weaponEl = this.vsRoot.querySelector('[data-vs-weapon]');
     if (modeEl) modeEl.textContent = mode.toUpperCase();
     if (enemyEl) enemyEl.textContent = enemyTitle;
+    if (weaponEl) weaponEl.textContent = `WEAPON: ${getEquippedWeapon().name.toUpperCase()}`;
     this.vsRoot.classList.remove('kf-hidden');
   }
 
@@ -209,11 +417,14 @@ export class TitleScreen {
   }
 
   show() {
+    this._renderArmory();
+    this.armoryModal?.classList.add('kf-hidden');
     this.root?.classList.remove('kf-hidden');
     this.hideVs();
   }
 
   hide() {
+    this.armoryModal?.classList.add('kf-hidden');
     this.root?.classList.add('kf-hidden');
   }
 }

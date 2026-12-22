@@ -1,16 +1,20 @@
-// KAGE FLASH — Minato Style 3-Pronged Kunai Throw + 8s Golden Seal Mark + 0.05s Yellow Flash Teleport
-// Manual Neutral: TELEPORT once = throw kunai; within mark = teleport to seal + free back-slash.
-// GREAT Combo: auto-chain emits 'kunai:force_teleport'.
+// KAGE FLASH — Minato 3-Pronged Hiraishin Kunai + 8s Golden Seal + Yellow Flash Teleport
+// Integrates Armory Flying Raijin (-3 Teleport energy cost), emits camera:teleport_flash whip-pan,
+// triggers "YELLOW FLASH!" anime banner + callout, and plays Mixamo sprint_dash / sword_combo back-slash.
 
 import * as THREE from 'three';
 import { CONST } from '../core/constants.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
 import { bus } from '../core/eventBus.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
+import { getEquippedWeapon } from '../characters/fighterRig.js';
 
 const MAX_MARKS = 4;
 const KUNAI_SPEED = 28;
 const KUNAI_RANGE = 12;
+
+let ctxRef = null;
+export function setKunaiCtx(c) { ctxRef = c; }
 
 export default {
   id: 'kunai_teleport',
@@ -21,24 +25,22 @@ export default {
   _marks: [],
   _inFlight: [],
   _scene: null,
-  _kunaiGeo: null,
   _kunaiMat: null,
   _markGeo: null,
   _markMat: null,
 
   init(ctx) {
+    ctxRef = ctx || ctxRef;
     this._scene = ctx?.scene || null;
     if (this._scene) {
-      this._kunaiGeo = new THREE.ConeGeometry(0.07, 0.55, 4);
-      this._kunaiGeo.rotateX(Math.PI / 2);
       this._kunaiMat = new THREE.MeshStandardMaterial({
         color: 0xd8dee9,
         emissive: 0xffd166,
-        emissiveIntensity: 0.9,
+        emissiveIntensity: 1.4,
         metalness: 0.8,
-        roughness: 0.25
+        roughness: 0.22
       });
-      this._markGeo = new THREE.RingGeometry(0.32, 0.48, 20);
+      this._markGeo = new THREE.RingGeometry(0.34, 0.52, 24);
       this._markGeo.rotateX(-Math.PI / 2);
       this._markMat = new THREE.MeshBasicMaterial({
         color: CONST.COLORS.RUNE_GOLD,
@@ -55,24 +57,46 @@ export default {
     bus.on(CONST.EVENTS.ROUND_START, () => this.clearAll());
   },
 
+  _createKunaiMesh() {
+    const g = new THREE.Group();
+    const blade = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.42, 4), this._kunaiMat);
+    blade.rotation.x = Math.PI / 2;
+    blade.position.z = 0.14;
+    g.add(blade);
+
+    for (const s of [-1, 1]) {
+      const prong = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.22, 4), this._kunaiMat);
+      prong.rotation.x = Math.PI / 2;
+      prong.rotation.z = -s * 0.38;
+      prong.position.set(s * 0.08, 0, 0.05);
+      g.add(prong);
+    }
+    return g;
+  },
+
   onTeleportRequest(ctx, d) {
     if (!ctx?.player || !stateMachine.is(STATES.PLAYING, STATES.DOJO)) return;
-    // If any active mark exists & within range -> teleport behind/to mark
+
     const mark = this._nearestMark(ctx.player.position);
     if (mark) {
-      const cost = ctx.getTeleportCost?.() || COMBAT_BALANCE.ENERGY.COSTS.TELEPORT;
+      const baseCost = ctx.getTeleportCost?.() || COMBAT_BALANCE.ENERGY.COSTS.TELEPORT;
+      const weapon = getEquippedWeapon();
+      const finalCost = Math.max(1, baseCost - (weapon.tpCostReduction || 0));
+
       bus.emit('energy:spend_request', {
-        amount: cost,
+        amount: finalCost,
         reason: 'teleport_flash',
         onResult: (ok) => {
-          if (!ok) return;
+          if (!ok) {
+            bus.emit('ui:toast', { text: `Need ${finalCost} Energy to Flash!` });
+            return;
+          }
           this._doFlashTeleport(ctx, mark);
         }
       });
       return;
     }
 
-    // Otherwise throw a fresh kunai
     this._throwKunai(ctx, d);
   },
 
@@ -82,19 +106,20 @@ export default {
     const target = d?.target || player.target;
 
     const startPos = player.position.clone();
-    startPos.y = 1.25;
+    startPos.y = 1.28;
 
     let dir = new THREE.Vector3(facing, 0, 0);
     if (target && target.position) {
       const tPos = target.position.clone();
-      tPos.y = 1.25;
+      tPos.y = 1.28;
       dir = tPos.sub(startPos).normalize();
     }
 
-    // Create visual kunai
+    player.rig?.playFBXClip?.('punch', { timeScale: 1.75, fade: 0.06, lock: false });
+
     let mesh = null;
-    if (this._scene && this._kunaiGeo) {
-      mesh = new THREE.Mesh(this._kunaiGeo, this._kunaiMat);
+    if (this._scene) {
+      mesh = this._createKunaiMesh();
       mesh.position.copy(startPos);
       mesh.lookAt(startPos.clone().add(dir));
       this._scene.add(mesh);
@@ -126,7 +151,7 @@ export default {
     if (this._scene && this._markGeo) {
       mesh = new THREE.Mesh(this._markGeo, this._markMat.clone());
       mesh.position.copy(clamped);
-      mesh.scale.setScalar(1.15);
+      mesh.scale.setScalar(1.2);
       this._scene.add(mesh);
     }
 
@@ -150,7 +175,7 @@ export default {
   _nearestMark(playerPos) {
     if (!this._marks.length) return null;
     let best = null;
-    let bestD = 28; // reasonable teleport reach across arena
+    let bestD = 28;
     for (const m of this._marks) {
       let mp = m.pos;
       if (m.attachedEnemy && m.attachedEnemy.alive !== false && m.attachedEnemy.position) {
@@ -173,11 +198,10 @@ export default {
     if (mark.attachedEnemy && mark.attachedEnemy.alive !== false) {
       const e = mark.attachedEnemy;
       const facing = player.facing || 1;
-      // Land behind enemy
       dest.set(
-        e.position.x - facing * 1.4,
+        e.position.x + facing * 1.4,
         0,
-        (e.position.z || 0) + 0.25
+        (e.position.z || 0) + 0.18
       );
       freeSlash = true;
     }
@@ -186,35 +210,54 @@ export default {
     dest.z = THREE.MathUtils.clamp(dest.z || 0, -CONST.ARENA.BOUNDARY_Z + 0.8, CONST.ARENA.BOUNDARY_Z - 0.8);
 
     const fromPos = player.position.clone();
-    player.position.copy(dest);
-    player.iFrames = Math.max(player.iFrames || 0, COMBAT_BALANCE.COMBO_TIMING.I_FRAME_DEFAULT * 0.9);
+    player.rig?.spawnAfterimage?.(0xffd166);
+    bus.emit('particle:burst', { position: fromPos.clone().setY(1.2), color: 0xffd166, count: 16, speed: 5.2 });
 
-    // Consume mark
+    player.position.copy(dest);
+    player.iFrames = Math.max(player.iFrames || 0, COMBAT_BALANCE.COMBO_TIMING.I_FRAME_DEFAULT * 0.95);
+
+    if (mark.attachedEnemy && mark.attachedEnemy.position) {
+      player.facing = mark.attachedEnemy.position.x >= player.position.x ? 1 : -1;
+    }
+
+    player.rig?.spawnAfterimage?.(0xffd166);
+    player.rig?.playFBXClip?.('sword_combo', { timeScale: 1.75, fade: 0.05, lock: true });
+
     if (mark.mesh && this._scene) this._scene.remove(mark.mesh);
     const idx = this._marks.indexOf(mark);
     if (idx >= 0) this._marks.splice(idx, 1);
 
+    // Emit camera whip-pan + anime banner + Yellow Flash SFX
     bus.emit(CONST.EVENTS.TELEPORT_FLASH, { from: fromPos, to: dest.clone() });
+    bus.emit('camera:teleport_flash', { from: fromPos, to: dest.clone() });
+    bus.emit('banner:show', { title: 'YELLOW FLASH!', sub: 'HIRAISHIN TELEPORT', ms: 750 });
     bus.emit(CONST.EVENTS.SFX, { id: 'yellow_flash' });
-    bus.emit('camera:shake_request', { amount: 0.22 });
+    bus.emit('camera:shake_request', { amount: 0.28 });
+    bus.emit('particle:burst', { position: dest.clone().setY(1.2), color: 0xffd166, count: 18, speed: 5.5 });
     bus.emit('slash:spawn', {
-      position: dest.clone().setY(1.2),
+      position: dest.clone().setY(1.25),
       facing: player.facing || 1,
       color: 0xffd166,
-      scale: 1.25,
+      scale: 1.35,
       life: 0.25,
-      spin: 3.5
+      spin: 4.5
     });
 
-    if (freeSlash && mark.attachedEnemy) {
+    if (freeSlash && mark.attachedEnemy && mark.attachedEnemy.isEnemy !== player.isEnemy) {
       const elId = ctx.getActiveElement?.() || 'tejas';
-      const dmg = 38 * (ctx.getFormStats?.()?.damageMul || 1);
+      const dmg = 40 * (ctx.getFormStats?.()?.damageMul || 1);
       bus.emit('enemy:damage', {
         enemy: mark.attachedEnemy,
+        attacker: player,
         amount: dmg,
         heavy: true,
+        knockback: { x: (player.facing || 1) * 1.6, z: 0 },
         element: elId
       });
+      if (mark.attachedEnemy.alive !== false && mark.attachedEnemy.hp > 0) {
+        mark.attachedEnemy.rig?.playFBXClip?.('hit_heavy', { timeScale: 1.3, fade: 0.05, lock: true });
+      }
+      bus.emit('hitstop:request', { duration: 0.055, scale: 0.14 });
       bus.emit('player:melee_hit', {
         target: mark.attachedEnemy,
         damage: dmg,
@@ -229,11 +272,14 @@ export default {
     const dest = d?.position || (d?.target?.position ? new THREE.Vector3(d.target.position.x - 1.6, 0, 0.2) : null);
     if (!dest) return;
     const fromPos = ctx.player.position.clone();
+    ctx.player.rig?.spawnAfterimage?.(0xffd166);
     ctx.player.position.x = THREE.MathUtils.clamp(dest.x, -CONST.ARENA.BOUNDARY_X + 0.8, CONST.ARENA.BOUNDARY_X - 0.8);
     ctx.player.position.z = THREE.MathUtils.clamp(dest.z || 0, -CONST.ARENA.BOUNDARY_Z + 0.8, CONST.ARENA.BOUNDARY_Z - 0.8);
-    ctx.player.iFrames = Math.max(ctx.player.iFrames || 0, 0.32);
+    ctx.player.iFrames = Math.max(ctx.player.iFrames || 0, 0.35);
 
     bus.emit(CONST.EVENTS.TELEPORT_FLASH, { from: fromPos, to: ctx.player.position.clone() });
+    bus.emit('camera:teleport_flash', { from: fromPos, to: ctx.player.position.clone() });
+    bus.emit('banner:show', { title: 'YELLOW FLASH!', sub: 'HIRAISHIN', ms: 700 });
     bus.emit(CONST.EVENTS.SFX, { id: 'yellow_flash' });
     bus.emit('slash:spawn', {
       position: ctx.player.position.clone().setY(1.2),
@@ -245,7 +291,6 @@ export default {
   },
 
   update(dt) {
-    // Update flying kunai
     for (let i = this._inFlight.length - 1; i >= 0; i--) {
       const k = this._inFlight[i];
       const step = k.speed * dt;
@@ -253,14 +298,12 @@ export default {
       k.traveled += step;
       if (k.mesh) k.mesh.position.copy(k.pos);
 
-      // Hit enemy check
       let hitEnemy = null;
       if (k.target && k.target.alive !== false) {
         const d = k.pos.distanceTo(new THREE.Vector3(k.target.position.x, 1.2, k.target.position.z || 0));
         if (d < 1.15) hitEnemy = k.target;
       }
 
-      // Hit ground or max range
       if (hitEnemy || k.traveled >= k.maxRange || k.pos.y <= 0.1) {
         if (k.mesh && this._scene) this._scene.remove(k.mesh);
         const markPos = hitEnemy
@@ -271,7 +314,6 @@ export default {
       }
     }
 
-    // Update marks lifecycle
     for (let i = this._marks.length - 1; i >= 0; i--) {
       const m = this._marks[i];
       m.life -= dt;
@@ -308,7 +350,3 @@ export default {
     this.clearAll();
   }
 };
-
-// Store ctx ref for helper methods called without ctx
-let ctxRef = null;
-export function setKunaiCtx(c) { ctxRef = c; }

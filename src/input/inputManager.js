@@ -1,29 +1,29 @@
-// KAGE FLASH — Unified Input Manager (Laptop Keyboard, Mouse & Virtual Touch)
-// Features: intuitive WASD/Space + J/K/L/E/Q/C/R/F/G + Left/Right Mouse (canvas-only),
-// 150ms input buffering for fluid combos, double-tap detection, and contextmenu block.
+// KAGE FLASH — Unified Input Manager (e.code Keyboard, Mouse & Joystick Jump/Crouch)
+// Keyboard bindings strictly use e.code + 150ms input buffering + canvas-only LMB/RMB.
+// Pushing virtual joystick UP (ny > 0.42) triggers Jump; DOWN (ny < -0.42) triggers Crouch/Sweep.
 
 import { CONST } from '../core/constants.js';
 
 const INPUT_BUFFER_MS = 150;
 const DOUBLE_TAP_MS = 280;
 
-const LAPTOP_KEY_MAP = {
+const CODE_KEY_MAP = {
   // Movement
-  KeyA: CONST.ACTIONS.MOVE_LEFT,
-  ArrowLeft: CONST.ACTIONS.MOVE_LEFT,
-  KeyD: CONST.ACTIONS.MOVE_RIGHT,
-  ArrowRight: CONST.ACTIONS.MOVE_RIGHT,
   KeyW: CONST.ACTIONS.MOVE_UP,
   ArrowUp: CONST.ACTIONS.MOVE_UP,
   Space: CONST.ACTIONS.MOVE_UP,
   KeyS: CONST.ACTIONS.MOVE_DOWN,
   ArrowDown: CONST.ACTIONS.MOVE_DOWN,
+  KeyA: CONST.ACTIONS.MOVE_LEFT,
+  ArrowLeft: CONST.ACTIONS.MOVE_LEFT,
+  KeyD: CONST.ACTIONS.MOVE_RIGHT,
+  ArrowRight: CONST.ACTIONS.MOVE_RIGHT,
 
   // Combat
   KeyJ: CONST.ACTIONS.PUNCH,
   KeyK: CONST.ACTIONS.KICK,
 
-  // Powers / Specials
+  // Powers & Specials
   KeyL: CONST.ACTIONS.TELEPORT,
   KeyE: CONST.ACTIONS.TELEPORT,
   KeyU: CONST.ACTIONS.ELEMENT,
@@ -40,15 +40,17 @@ const LAPTOP_KEY_MAP = {
 export class InputManager {
   constructor() {
     this.keys = new Set();
-    this.mouseButtons = new Set();  // 0 = LMB (punch), 2 = RMB (kick/block)
-    this.virtual = new Map();       // action -> bool
+    this.mouseButtons = new Set();
+    this.virtual = new Map();
     this.pressedSet = new Set();
     this.releasedSet = new Set();
-    this.pressBuffer = new Map();   // action -> expiry timestamp (ms)
-    this.lastPressTime = new Map(); // for double-tap detection
+    this.pressBuffer = new Map();
+    this.lastPressTime = new Map();
     this.doubleTapSet = new Set();
 
     this.moveTouch = { x: 0, y: 0 };
+    this._joyUpHeld = false;
+    this._joyDownHeld = false;
     this.enabled = true;
     this.touchMode = false;
     this._queriedThisFrame = false;
@@ -60,8 +62,7 @@ export class InputManager {
     if (this._initialized) return;
     this._initialized = true;
 
-    // Merge CONST.KEYS_PC with responsive laptop bindings
-    this._keyMap = { ...(CONST.KEYS_PC || {}), ...LAPTOP_KEY_MAP };
+    this._keyMap = { ...(CONST.KEYS_PC || {}), ...CODE_KEY_MAP };
 
     this.touchMode =
       typeof window !== 'undefined' &&
@@ -97,7 +98,6 @@ export class InputManager {
       }
     });
 
-    // Mouse combat on game canvas only (ignore UI buttons/panels)
     window.addEventListener('mousedown', (e) => {
       if (!this.enabled) return;
       if (!this._isCanvasTarget(e.target)) return;
@@ -123,7 +123,6 @@ export class InputManager {
       }
     });
 
-    // Prevent right-click context menu on the WebGL canvas
     window.addEventListener('contextmenu', (e) => {
       if (this._isCanvasTarget(e.target)) {
         e.preventDefault();
@@ -139,9 +138,7 @@ export class InputManager {
   }
 
   _isCanvasTarget(target) {
-    if (!target) return false;
-    if (target.tagName === 'CANVAS') return true;
-    return false;
+    return !!target && target.tagName === 'CANVAS';
   }
 
   _mouseButtonToAction(button) {
@@ -164,6 +161,8 @@ export class InputManager {
 
   _isActionHeld(action) {
     if (this.virtual.get(action)) return true;
+    if (action === CONST.ACTIONS.MOVE_UP && this._joyUpHeld) return true;
+    if (action === CONST.ACTIONS.MOVE_DOWN && this._joyDownHeld) return true;
     if (action === CONST.ACTIONS.PUNCH && this.mouseButtons.has(0)) return true;
     if (action === CONST.ACTIONS.KICK && this.mouseButtons.has(2)) return true;
     const codes = this._codesForAction(action);
@@ -191,8 +190,6 @@ export class InputManager {
     this.releasedSet.add(action);
   }
 
-  // ---------- Touch / Virtual feed ----------
-
   setVirtual(action, down) {
     const prev = !!this.virtual.get(action);
     this.virtual.set(action, !!down);
@@ -201,11 +198,31 @@ export class InputManager {
   }
 
   setTouchMove(x, y) {
-    this.moveTouch.x = Math.max(-1, Math.min(1, x));
-    this.moveTouch.y = Math.max(-1, Math.min(1, y));
-  }
+    const nx = Math.max(-1, Math.min(1, x));
+    const ny = Math.max(-1, Math.min(1, y));
+    this.moveTouch.x = nx;
+    this.moveTouch.y = ny;
 
-  // ---------- Queries ----------
+    if (ny > 0.42) {
+      if (!this._joyUpHeld) {
+        this._joyUpHeld = true;
+        this._triggerPress(CONST.ACTIONS.MOVE_UP);
+      }
+    } else if (ny < 0.32 && this._joyUpHeld) {
+      this._joyUpHeld = false;
+      this._triggerRelease(CONST.ACTIONS.MOVE_UP);
+    }
+
+    if (ny < -0.42) {
+      if (!this._joyDownHeld) {
+        this._joyDownHeld = true;
+        this._triggerPress(CONST.ACTIONS.MOVE_DOWN);
+      }
+    } else if (ny > -0.32 && this._joyDownHeld) {
+      this._joyDownHeld = false;
+      this._triggerRelease(CONST.ACTIONS.MOVE_DOWN);
+    }
+  }
 
   isDown(action) {
     this._queriedThisFrame = true;
@@ -219,7 +236,6 @@ export class InputManager {
     const isAttackBufferAction = action === CONST.ACTIONS.PUNCH || action === CONST.ACTIONS.KICK;
 
     if (this.pressedSet.has(action)) {
-      // Non-attackLock actions consume buffer immediately so they don't multi-fire next frame
       if (!isAttackBufferAction) this.pressBuffer.delete(action);
       return true;
     }
@@ -277,13 +293,20 @@ export class InputManager {
     return { x, y };
   }
 
+  getDirectionalInput(facing = 1, grounded = true) {
+    const mv = this.getMoveVector();
+    if (mv.y < -0.42) return 'down';
+    if (mv.y > 0.42 || !grounded) return 'up';
+    if (mv.x * facing > 0.35) return 'forward';
+    if (mv.x * facing < -0.35) return 'back';
+    return 'neutral';
+  }
+
   getAxisX() {
     return this.getMoveVector().x;
   }
 
   endFrame() {
-    // Only clear per-frame edge sets if gameplay actually queried input this frame
-    // (protects against pre-update endFrame calls in loop order).
     if (!this._queriedThisFrame) return;
     this._queriedThisFrame = false;
     this.pressedSet.clear();
@@ -302,6 +325,8 @@ export class InputManager {
     for (const [k] of this.virtual) this.virtual.set(k, false);
     this.moveTouch.x = 0;
     this.moveTouch.y = 0;
+    this._joyUpHeld = false;
+    this._joyDownHeld = false;
     this.pressedSet.clear();
     this.releasedSet.clear();
     this.doubleTapSet.clear();

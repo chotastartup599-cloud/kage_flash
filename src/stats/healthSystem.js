@@ -1,6 +1,6 @@
-// KAGE FLASH — Health System (1000 HP, Ghost Damage Trail, Hit Reactions, KO)
-// Protects DOJO mode from triggering KO, restores full HP on round transitions,
-// and forwards physical knockback slide impulses.
+// KAGE FLASH — Health System (Anti-Self-Damage Guard, Ghost Damage Trail, KO & Round Restore)
+// Strictly enforces attacker.isEnemy !== target.isEnemy && attacker.id !== target.id in takeDamage().
+// Removes boring red body flash in favor of Mixamo hit reactions & ink-slash impact FX.
 
 import { CONST } from '../core/constants.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
@@ -43,14 +43,21 @@ export class HealthSystem {
     this.player = player;
     this.enemies = enemies || [];
     if (this.player) {
+      this.player.id = this.player.id || 'player_1';
+      this.player.isEnemy = false;
+      this.player.isPlayer = true;
       this.player.maxHp = COMBAT_BALANCE.HEALTH.MAX_HP;
       this.player.hp = this.player.maxHp;
       this.player.ghostHp = this.player.hp;
       this.player._ghostDelay = 0;
       this.player.alive = true;
     }
-    for (const e of this.enemies) {
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
       if (!e) continue;
+      e.id = e.id || `enemy_${i}`;
+      e.isEnemy = true;
+      e.isPlayer = false;
       e.maxHp = e.maxHp || COMBAT_BALANCE.HEALTH.HP_1V2_ENEMY;
       e.hp = e.maxHp;
       e.ghostHp = e.hp;
@@ -59,15 +66,37 @@ export class HealthSystem {
     }
   }
 
+  _isValidFactionHit(attacker, target) {
+    if (!target) return false;
+    if (!attacker) return true;
+    if (attacker === target) return false;
+    if (attacker.id && target.id && attacker.id === target.id) return false;
+    if (attacker.isEnemy !== undefined && target.isEnemy !== undefined) {
+      return !!attacker.isEnemy !== !!target.isEnemy;
+    }
+    return true;
+  }
+
+  // Unified damage entry point with strict anti-self-hit enforcement
+  takeDamage(target, opts = {}) {
+    if (!target || target.alive === false) return 0;
+    if (!this._isValidFactionHit(opts.attacker, target)) return 0;
+    if (target.isEnemy) {
+      return this.damageEnemy({ enemy: target, ...opts });
+    }
+    return this.damagePlayer(opts);
+  }
+
   _applyChipResist(amount) {
     const form = FORM_STATS[this.playerFormId] || FORM_STATS.basic;
     const resist = form.chipDamageResist || 0;
     return amount * (1 - resist * 0.35);
   }
 
-  damagePlayer({ amount = 0, isChip = false, source = 'enemy', element = null, knockback = null, heavy = false }) {
+  damagePlayer({ attacker = null, amount = 0, isChip = false, source = 'enemy', element = null, knockback = null, heavy = false }) {
     const p = this.player;
     if (!p || p.alive === false) return 0;
+    if (!this._isValidFactionHit(attacker, p)) return 0;
     if (p.iFrames > 0) return 0;
 
     let dmg = amount;
@@ -77,9 +106,8 @@ export class HealthSystem {
     const isDojo = stateMachine.is(STATES.DOJO);
     p.hp = isDojo ? p.maxHp : Math.max(0, p.hp - dmg);
     p._ghostDelay = COMBAT_BALANCE.HEALTH.GHOST_TRAIL_DELAY;
-    p.hitStun = heavy ? 0.42 : 0.18;
+    p.hitStun = heavy ? 0.38 : 0.16;
     p.iFrames = Math.max(p.iFrames || 0, 0.12);
-    p.flashHit?.();
 
     bus.emit(CONST.EVENTS.PLAYER_DAMAGED, {
       amount: dmg,
@@ -106,9 +134,10 @@ export class HealthSystem {
     return dmg;
   }
 
-  damageEnemy({ enemy, amount = 0, isChip = false, element = null, knockback = null, heavy = false, crit = false }) {
+  damageEnemy({ enemy, attacker = null, amount = 0, isChip = false, element = null, knockback = null, heavy = false, crit = false }) {
     const e = enemy;
     if (!e || e.alive === false) return 0;
+    if (!this._isValidFactionHit(attacker, e)) return 0;
     if (e.iFrames > 0) return 0;
     if (e.superArmor && !heavy) return 0;
 
@@ -118,15 +147,13 @@ export class HealthSystem {
     const isDojo = stateMachine.is(STATES.DOJO);
     e.hp = Math.max(0, e.hp - dmg);
     if (isDojo && e.hp <= 0) {
-      // Auto-refill dummy in Practice Dojo instead of ending match
       e.hp = e.maxHp;
       e.ghostHp = e.maxHp;
     }
 
     e._ghostDelay = COMBAT_BALANCE.HEALTH.GHOST_TRAIL_DELAY;
-    e.hitStun = Math.max(e.hitStun || 0, heavy ? 0.48 : 0.24);
+    e.hitStun = Math.max(e.hitStun || 0, heavy ? 0.45 : 0.22);
     e.iFrames = Math.max(e.iFrames || 0, 0.08);
-    e.flashHit?.();
     if (knockback && typeof e.applyKnockback === 'function') {
       e.applyKnockback(knockback);
     }

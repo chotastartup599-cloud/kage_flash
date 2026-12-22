@@ -1,5 +1,6 @@
-// KAGE FLASH — FINAL COMPLETE BOOTSTRAP & ASSEMBLY (Postprocessing Bloom + Mobile UI)
-// Wires all modules together with EffectComposer + BloomEffect selective HDR glow.
+// KAGE FLASH — Final Bootstrap & Assembly
+// Threshold = 0.90, Intensity = 0.65 selective BloomEffect (Zero Whiteout),
+// await loadSharedMixamoAssets() before splash removal, and mobileUI.css integration.
 
 import * as THREE from 'three';
 import { EffectComposer, RenderPass, EffectPass, BloomEffect } from 'postprocessing';
@@ -91,6 +92,8 @@ function setupBannerToast() {
 
   bus.on('banner:show', ({ title, sub, ms = 1400 } = {}) => {
     if (!bLayer || !title) return;
+    // Keep only latest compact banner so fighters stay 100% clear
+    bLayer.innerHTML = '';
     const el = document.createElement('div');
     el.className = 'kf-banner';
     el.style.animationDuration = `${ms}ms`;
@@ -115,7 +118,7 @@ async function boot() {
 
   setupBannerToast();
 
-  // 1. Renderer, Scene, Camera, Postprocessing Selective Bloom Composer
+  // 1. Renderer, Scene, Camera, Zero-Whiteout Selective Bloom Composer
   const renderer = new THREE.WebGLRenderer({
     antialias: false,
     powerPreference: 'high-performance',
@@ -127,7 +130,7 @@ async function boot() {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  renderer.toneMappingExposure = 1.05;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   app.appendChild(renderer.domElement);
 
@@ -145,11 +148,11 @@ async function boot() {
   });
   composer.addPass(new RenderPass(scene, camera));
 
-  // Threshold ~0.85 keeps sunset sky clean while blooming HDR emissive eyes, blades & slashes
+  // Threshold = 0.90, Intensity = 0.65 prevents glowing chakra from washing out the screen into white
   const bloomEffect = new BloomEffect({
-    intensity: 1.35,
-    luminanceThreshold: 0.85,
-    luminanceSmoothing: 0.22,
+    intensity: 0.65,
+    luminanceThreshold: 0.90,
+    luminanceSmoothing: 0.25,
     mipmapBlur: true
   });
   composer.addPass(new EffectPass(camera, bloomEffect));
@@ -186,7 +189,7 @@ async function boot() {
   scrollRulebookUI.init(document.body);
   victoryScreen.init(document.body);
 
-  // 3. Player & Clone Manager (Auto-swap to /models/fighter.glb if present)
+  // 3. Player & Clone Manager
   const player = new PlayerController(scene);
   player.loadGLBModel?.('/models/fighter.glb').catch(() => {});
 
@@ -195,7 +198,6 @@ async function boot() {
   enemyBrain.init({ scene });
   enemyBrain.attachPlayer(player);
 
-  // Move / Power / Animal shared context
   let activeElementId = 'tejas';
   let activeElementColor = 0x00e5ff;
 
@@ -395,15 +397,7 @@ async function boot() {
     copyNinjaMemory.recordAction('teleport');
   });
 
-  // Shortcut keys & double-tap element cast
   let lastElementPress = 0;
-  window.addEventListener('keydown', (e) => {
-    if (e.code === 'KeyG') {
-      awakeningSystem.gain(100, 'debug');
-      awakeningSystem.tryEvolve();
-    }
-  });
-
   bus.on('ui:click', (act) => {
     if (act === 'element') {
       const now = performance.now();
@@ -414,14 +408,14 @@ async function boot() {
     }
   });
 
-  // Enemy signature / copied / ranged attacks
   bus.on('enemy:signature_cast', ({ enemy, abilityId }) => {
     if (!enemy) return;
     bus.emit('banner:show', { title: enemy.name.toUpperCase(), sub: `CASTS ${abilityId.toUpperCase()}`, ms: 900 });
     const block = registry.get('blocks', abilityId) || registry.get('animals', abilityId);
     if (block) {
       const dmg = (block.damage || 40) * 0.85;
-      bus.emit('player:damage', {
+      healthSystem.takeDamage(player, {
+        attacker: enemy,
         amount: dmg,
         source: 'enemy_signature',
         heavy: true
@@ -438,7 +432,7 @@ async function boot() {
 
   bus.on('enemy:copied_attack', ({ enemy }) => {
     if (!enemy) return;
-    bus.emit('player:damage', { amount: 34, source: 'enemy_copied', heavy: true });
+    healthSystem.takeDamage(player, { attacker: enemy, amount: 34, source: 'enemy_copied', heavy: true });
     bus.emit('slash:spawn', {
       position: player.position.clone().setY(1.2),
       facing: enemy.position.x >= player.position.x ? -1 : 1,
@@ -450,8 +444,8 @@ async function boot() {
     bus.emit('camera:shake_request', { amount: 0.35 });
   });
 
-  bus.on('enemy:ranged_attack', ({ damage }) => {
-    bus.emit('player:damage', { amount: damage * 0.6, source: 'enemy_ranged', isChip: false });
+  bus.on('enemy:ranged_attack', ({ enemy, damage }) => {
+    healthSystem.takeDamage(player, { attacker: enemy || null, amount: damage * 0.6, source: 'enemy_ranged', isChip: false });
     bus.emit('sfx:play', { id: 'hit' });
   });
 
@@ -474,35 +468,41 @@ async function boot() {
   }, 10);
 
   gameLoop.addUpdater((dt) => {
-    player.update(dt);
-    enemyBrain.update(dt, player.position);
+    const scale = greatRasgan.gameClock ? greatRasgan.gameClock.value : 1;
+    const scaledDt = dt * scale;
+    player.update(scaledDt);
+    enemyBrain.update(scaledDt, player.position);
     for (const e of enemyBrain.entities) {
-      e.update(dt, player.position, enemyBrain);
+      e.update(scaledDt, player.position, enemyBrain);
     }
   }, 20);
 
   gameLoop.addUpdater((dt) => {
-    meleeCombos.update(dt);
-    bladeCombos.update(dt);
-    kunaiTeleport.update(dt);
-    shadowStep.update(dt, moveCtx);
-    elementManager.update(dt);
-    agni.update(dt);
-    prithvi.update(dt);
-    jal.update(dt);
-    vayu.update(dt);
-    tejas.update(dt);
-    elementFusion.update(dt);
+    const scale = greatRasgan.gameClock ? greatRasgan.gameClock.value : 1;
+    const scaledDt = dt * scale;
+    meleeCombos.update(scaledDt);
+    bladeCombos.update(scaledDt);
+    kunaiTeleport.update(scaledDt);
+    shadowStep.update(scaledDt, moveCtx);
+    elementManager.update(scaledDt);
+    agni.update(scaledDt);
+    prithvi.update(scaledDt);
+    jal.update(scaledDt);
+    vayu.update(scaledDt);
+    tejas.update(scaledDt);
+    elementFusion.update(scaledDt);
   }, 35);
 
   gameLoop.addUpdater((dt) => {
-    cloneManager.update(dt);
-    healthSystem.update(dt);
-    energySystem.update(dt);
-    awakeningSystem.update(dt);
-    formManager.update(dt);
-    slashTrails.update(dt);
-    lightningBolts.update(dt);
+    const scale = greatRasgan.gameClock ? greatRasgan.gameClock.value : 1;
+    const scaledDt = dt * scale;
+    cloneManager.update(scaledDt);
+    healthSystem.update(scaledDt);
+    energySystem.update(scaledDt);
+    awakeningSystem.update(scaledDt);
+    formManager.update(scaledDt);
+    slashTrails.update(scaledDt);
+    lightningBolts.update(scaledDt);
   }, 40);
 
   gameLoop.addUpdater((rawDt) => {
@@ -539,14 +539,14 @@ async function boot() {
     composer.setSize(w, h);
   });
 
-  // 11. Boot -> Title -> Start Loop
- await loadSharedMixamoAssets();
+  // 11. Boot -> Load Mixamo Assets -> Title -> Start Loop
+  await loadSharedMixamoAssets();
   document.getElementById('boot-splash')?.remove();
   stateMachine.set(STATES.TITLE, null, true);
   titleScreen.show();
   gameLoop.start();
 
-  console.log(`[KAGE FLASH] Final assembly booted with BloomEffect | Registry kinds: ${registry.kinds().join(', ')}`);
+  console.log(`[KAGE FLASH] Final assembly booted (Bloom threshold=0.90, strength=0.65) | Registry kinds: ${registry.kinds().join(', ')}`);
 }
 
 boot().catch((err) => {

@@ -1,5 +1,6 @@
 // KAGE FLASH — Mixamo FBX + Procedural Martial Arts Animation Mixer
-// Supports 1.25x responsive attack playback speed & 0.06s snappy hit reaction crossFadeTo.
+// Snappy 1.75x playback for kick_high / kick_low, 1.65x for punch / slash,
+// and 0.06s snappy crossFadeTo for hit reactions.
 
 import * as THREE from 'three';
 
@@ -33,6 +34,13 @@ const FBX_ALIAS_MAP = {
 
 const LOOP_REPEAT_CLIPS = new Set(['idle', 'run', 'block']);
 
+const DEFAULT_SPEED_MAP = {
+  kick_high: 1.75,
+  kick_low: 1.75,
+  punch: 1.65,
+  slash: 1.65
+};
+
 const ZERO_POSE = {
   pelvisY: 0.91,
   pelvisRotX: 0,
@@ -54,23 +62,23 @@ const ZERO_POSE = {
 };
 
 const ACTION_CONFIG = {
-  punch:     { duration: 0.30, speed: 26, lock: true },
-  punch1:    { duration: 0.28, speed: 26, lock: true },
-  punch2:    { duration: 0.30, speed: 26, lock: true },
-  punch3:    { duration: 0.36, speed: 24, lock: true },
-  slash:     { duration: 0.34, speed: 26, lock: true },
-  slash1:    { duration: 0.32, speed: 26, lock: true },
-  slash2:    { duration: 0.34, speed: 26, lock: true },
-  kick:      { duration: 0.42, speed: 25, lock: true },
-  kick_high: { duration: 0.42, speed: 25, lock: true },
-  kick_low:  { duration: 0.44, speed: 24, lock: true },
-  air_kick:  { duration: 0.40, speed: 25, lock: true },
-  uppercut:  { duration: 0.38, speed: 24, lock: true },
-  sweep:     { duration: 0.44, speed: 24, lock: true },
-  teleport:  { duration: 0.22, speed: 30, lock: true },
-  cast:      { duration: 0.42, speed: 20, lock: true },
-  hit:       { duration: 0.28, speed: 28, lock: true },
-  hit_react: { duration: 0.28, speed: 28, lock: true },
+  punch:     { duration: 0.22, speed: 30, lock: true },
+  punch1:    { duration: 0.22, speed: 30, lock: true },
+  punch2:    { duration: 0.22, speed: 30, lock: true },
+  punch3:    { duration: 0.26, speed: 28, lock: true },
+  slash:     { duration: 0.25, speed: 28, lock: true },
+  slash1:    { duration: 0.25, speed: 28, lock: true },
+  slash2:    { duration: 0.26, speed: 28, lock: true },
+  kick:      { duration: 0.28, speed: 30, lock: true },
+  kick_high: { duration: 0.28, speed: 30, lock: true },
+  kick_low:  { duration: 0.26, speed: 30, lock: true },
+  air_kick:  { duration: 0.28, speed: 30, lock: true },
+  uppercut:  { duration: 0.24, speed: 28, lock: true },
+  sweep:     { duration: 0.26, speed: 30, lock: true },
+  teleport:  { duration: 0.18, speed: 32, lock: true },
+  cast:      { duration: 0.34, speed: 22, lock: true },
+  hit:       { duration: 0.26, speed: 28, lock: true },
+  hit_react: { duration: 0.26, speed: 28, lock: true },
   ko:        { duration: 99.0, speed: 10, lock: true }
 };
 
@@ -112,7 +120,7 @@ export class AnimationMixer {
     mixer.addEventListener('finished', (e) => {
       if (e.action === this._activeFBXAction && this.current !== 'ko') {
         this.locked = false;
-        this._playFBXClip('idle', 0.12, 1.0);
+        this._playFBXClip('idle', 0.1, 1.0);
         this.current = 'idle';
       }
     });
@@ -165,8 +173,8 @@ export class AnimationMixer {
 
     if (this._fbxBound) {
       const fbxKey = FBX_ALIAS_MAP[name] || 'idle';
-      const defaultFade = fbxKey === 'hit' ? 0.06 : 0.12;
-      const defaultScale = ['punch', 'kick_high', 'kick_low', 'slash'].includes(fbxKey) ? 1.25 : 1.0;
+      const defaultFade = fbxKey === 'hit' ? 0.06 : 0.09;
+      const defaultScale = DEFAULT_SPEED_MAP[fbxKey] ?? 1.0;
       this._playFBXClip(fbxKey, opts.fade ?? defaultFade, opts.timeScale ?? defaultScale);
     }
   }

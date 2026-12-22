@@ -1,17 +1,175 @@
-// KAGE FLASH — Console-Quality Minato x Shadow Fight 2 Silhouette Rig
-// Custom GLSL Fresnel Rim-Light Shader (#04060a jet-black interior + glowing rim outline)
-// with full Three.js SkinnedMesh bone deformation support.
-// Features: 5-segment flowing Hokage battle cloak with glowing red-orange flame hem,
-// spiky Minato hair + glowing eyes on mixamorigHead, curved Energy Katana on mixamorigRightHand,
-// glowing hand/foot energy orbs & trails (mixamorigRightHand / mixamorigRightFoot),
-// and translucent speed-ghost afterimages on dashes/teleports.
+// KAGE FLASH — Mixamo 17-Animation FBX Rig + Custom Fresnel Silhouette + ExtrudeGeometry Weapons
+// Imports SkeletonUtils & FBXLoader strictly from three/addons/.
+// Exports BOTH FighterRig class AND loadSharedMixamoAssets().
+// Removes cylinder/cone lampshade aura, implements Mixamo 0.01 bone world-scale compensation,
+// and provides dashGhost() golden afterimages.
 
 import * as THREE from 'three';
-import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { gsap } from 'gsap';
 import { CONST } from '../core/constants.js';
+import { bus } from '../core/eventBus.js';
 import { FORM_STATS } from '../config/formStats.js';
+
+export const ARMORY_STORAGE_KEY = 'kage_flash_armory_weapon';
+
+export const ARMORY_WEAPONS = {
+  shadow_katana: {
+    id: 'shadow_katana',
+    name: 'Shadow Katana',
+    desc: 'Balanced speed & 1.15m dark-cyan beveled edge',
+    color: 0x00e5ff,
+    speedBonus: 1.0,
+    heavyBonus: 1.0,
+    tpCostReduction: 0
+  },
+  halilintar: {
+    id: 'halilintar',
+    name: 'Halilintar Lightning Blade',
+    desc: '+10% attack speed + yellow lightning sparks',
+    color: 0xffe066,
+    speedBonus: 1.10,
+    heavyBonus: 1.0,
+    tpCostReduction: 0
+  },
+  flying_raijin: {
+    id: 'flying_raijin',
+    name: 'Flying Raijin Dual Kunai',
+    desc: '-3 Teleport energy cost + twin 3-pronged kunai',
+    color: 0xffb703,
+    speedBonus: 1.04,
+    heavyBonus: 1.0,
+    tpCostReduction: 3
+  },
+  sovereign_great: {
+    id: 'sovereign_great',
+    name: 'Sovereign Chakra Great-Blade',
+    desc: '+12% heavy damage + wide golden aura',
+    color: 0xffd166,
+    speedBonus: 0.98,
+    heavyBonus: 1.12,
+    tpCostReduction: 0
+  }
+};
+
+export function getEquippedWeapon() {
+  try {
+    const id = localStorage.getItem(ARMORY_STORAGE_KEY);
+    if (id && ARMORY_WEAPONS[id]) return ARMORY_WEAPONS[id];
+  } catch (_) {}
+  return ARMORY_WEAPONS.shadow_katana;
+}
+
+export function setEquippedWeapon(id) {
+  const w = ARMORY_WEAPONS[id] || ARMORY_WEAPONS.shadow_katana;
+  try {
+    localStorage.setItem(ARMORY_STORAGE_KEY, w.id);
+  } catch (_) {}
+  bus.emit('armory:weapon_changed', { weaponId: w.id, weapon: w });
+  return w;
+}
+
+export function createWeapon(type = 'katana', opts = {}) {
+  const g = new THREE.Group();
+  const edgeColor = opts.edgeColor ?? 0x32cfff;
+  const bladeScale = opts.scale ?? 1.0;
+
+  const metalMat = new THREE.MeshStandardMaterial({
+    color: opts.metalColor ?? 0x161c24,
+    metalness: 0.85,
+    roughness: 0.22
+  });
+  const glowMat = new THREE.MeshBasicMaterial({
+    color: edgeColor
+  });
+
+  const blade = new THREE.Shape();
+  if (type === 'katana' || type === 'great') {
+    const w = type === 'great' ? 0.14 : 0.09;
+    const len = type === 'great' ? 1.28 : 1.15;
+    blade.moveTo(0, 0);
+    blade.quadraticCurveTo(w, len * 0.48, w * 0.4, len);
+    blade.lineTo(-w * 0.35, len);
+    blade.quadraticCurveTo(-w * 0.85, len * 0.48, 0, 0);
+  } else {
+    // 3-pronged Hiraishin Kunai profile
+    blade.moveTo(0, 0);
+    blade.lineTo(0.18, 0.7);
+    blade.lineTo(0.09, 0.64);
+    blade.lineTo(0, 0.84);
+    blade.lineTo(-0.09, 0.64);
+    blade.lineTo(-0.18, 0.7);
+    blade.closePath();
+  }
+
+  const extrude = new THREE.ExtrudeGeometry(blade, {
+    depth: type === 'great' ? 0.026 : 0.018,
+    bevelEnabled: true,
+    bevelSize: 0.008,
+    bevelThickness: 0.006,
+    bevelSegments: 2
+  });
+  const mesh = new THREE.Mesh(extrude, type === 'great' ? glowMat : metalMat);
+  mesh.castShadow = true;
+  mesh.scale.setScalar(bladeScale);
+  g.add(mesh);
+
+  // Glowing cutting edge strip
+  if (type !== 'kunai') {
+    const edgeMesh = new THREE.Mesh(extrude, glowMat);
+    edgeMesh.scale.set(bladeScale * 1.04, bladeScale * 1.01, 0.45);
+    edgeMesh.position.set(0.012, 0.01, 0.004);
+    g.add(edgeMesh);
+  }
+
+  // Hilt + Tsuba guard
+  const handle = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.025, 0.025, 0.28, 10),
+    type === 'kunai' ? metalMat : glowMat
+  );
+  handle.position.y = -0.14;
+  g.add(handle);
+
+  const guard = new THREE.Mesh(
+    new THREE.BoxGeometry(0.16, 0.022, 0.06),
+    new THREE.MeshStandardMaterial({ color: 0xd6a63d, metalness: 0.85, roughness: 0.2 })
+  );
+  guard.position.y = 0.01;
+  g.add(guard);
+
+  return g;
+}
+
+export function attachMixamoWeapon(
+  model,
+  type = 'katana',
+  side = 'Right',
+  gripRotation = new THREE.Euler(Math.PI / 2, 0, 0),
+  opts = {}
+) {
+  let hand = null;
+  const targetName = `mixamorig${side}Hand`.toLowerCase();
+  model.traverse((o) => {
+    if (hand) return;
+    const n = (o.name || '').replace(/mixamorig:/gi, 'mixamorig').toLowerCase();
+    if (n === targetName || n.endsWith(`${side.toLowerCase()}hand`)) {
+      hand = o;
+    }
+  });
+  if (!hand) return null;
+
+  hand.updateWorldMatrix(true, false);
+  const worldScale = new THREE.Vector3();
+  hand.getWorldScale(worldScale);
+
+  const weapon = createWeapon(type, opts);
+  hand.add(weapon);
+  weapon.scale.setScalar(1 / Math.max(worldScale.y, 0.0001));
+  weapon.position.set(0, 0, 0);
+  weapon.rotation.copy(gripRotation);
+  return weapon;
+}
 
 const MODEL_PATHS = {
   base: '/models/fighter.fbx',
@@ -23,9 +181,20 @@ const MODEL_PATHS = {
     kick_low: '/models/kick_low.fbx',
     slash: '/models/slash.fbx',
     block: '/models/block.fbx',
-    hit: '/models/hit.fbx'
+    hit: '/models/hit.fbx',
+    dive_slam: '/models/dive_slam.fbx',
+    sword_combo: '/models/sword_combo.fbx',
+    magic_agni: '/models/magic_agni.fbx',
+    magic_summon: '/models/magic_summon.fbx',
+    magic_area: '/models/magic_area.fbx',
+    magic_beam: '/models/magic_beam.fbx',
+    sprint_dash: '/models/sprint_dash.fbx',
+    hit_heavy: '/models/hit_heavy.fbx',
+    ko_fall: '/models/ko_fall.fbx'
   }
 };
+
+const LOOP_CLIPS = new Set(['idle', 'run', 'block', 'sprint_dash']);
 
 let _sharedFBXPromise = null;
 let _sharedFBXData = null;
@@ -37,7 +206,8 @@ async function _fetchFBXSafe(loader, url) {
     if (!res.ok || ct.includes('text/html')) return null;
     const buffer = await res.arrayBuffer();
     return loader.parse(buffer, '/models/');
-  } catch {
+  } catch (err) {
+    console.warn(`[FighterRig] Failed loading ${url}:`, err?.message || err);
     return null;
   }
 }
@@ -59,8 +229,8 @@ function _stripRootDriftAndNormalizeClip(clip, name) {
   return cloned;
 }
 
-export function loadSharedMixamoAssets() {
-  if (_sharedFBXData) return Promise.resolve(_sharedFBXData);
+export async function loadSharedMixamoAssets() {
+  if (_sharedFBXData) return _sharedFBXData;
   if (_sharedFBXPromise) return _sharedFBXPromise;
 
   _sharedFBXPromise = (async () => {
@@ -90,9 +260,13 @@ export function loadSharedMixamoAssets() {
     const entries = Object.entries(MODEL_PATHS.anims);
     const animResults = await Promise.all(
       entries.map(async ([clipName, url]) => {
-        const fbxAnim = await _fetchFBXSafe(loader, url);
-        const rawClip = fbxAnim?.animations?.[0] || null;
-        return [clipName, _stripRootDriftAndNormalizeClip(rawClip, clipName)];
+        try {
+          const fbxAnim = await _fetchFBXSafe(loader, url);
+          const rawClip = fbxAnim?.animations?.[0] || null;
+          return [clipName, _stripRootDriftAndNormalizeClip(rawClip, clipName)];
+        } catch {
+          return [clipName, null];
+        }
       })
     );
 
@@ -124,13 +298,12 @@ function findBone(root, ...candidates) {
   return found;
 }
 
-// Custom GLSL Fresnel Rim-Light Shader supporting SkinnedMesh bone deformation
 function createSilhouetteShaderMaterial(rimColorHex = 0x00e5ff) {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uRimColor: { value: new THREE.Color(rimColorHex) },
+      uEdgeColor: { value: new THREE.Color(rimColorHex) },
+      uEdgeStrength: { value: 1.55 },
       uRimPower: { value: 2.8 },
-      uRimStrength: { value: 1.6 },
       uBaseColor: { value: new THREE.Color(0x04060a) }
     },
     vertexShader: `
@@ -151,23 +324,22 @@ function createSilhouetteShaderMaterial(rimColorHex = 0x00e5ff) {
       }
     `,
     fragmentShader: `
-      uniform vec3 uRimColor;
+      uniform vec3 uEdgeColor;
+      uniform float uEdgeStrength;
       uniform float uRimPower;
-      uniform float uRimStrength;
       uniform vec3 uBaseColor;
       varying vec3 vNormalView;
       varying vec3 vViewPosition;
       void main() {
         vec3 viewDir = normalize(vViewPosition);
         float fresnel = pow(1.0 - max(dot(viewDir, normalize(vNormalView)), 0.0), uRimPower);
-        vec3 finalColor = mix(uBaseColor, uRimColor * uRimStrength, fresnel);
+        vec3 finalColor = mix(uBaseColor, uEdgeColor * uEdgeStrength, fresnel);
         gl_FragColor = vec4(finalColor, 1.0);
       }
     `
   });
 }
 
-// Lightweight ribbon streak attached to kicking foot / punching hands
 class LimbEnergyTrail {
   constructor(anchorObj, colorHex, maxPts = 12) {
     this.anchor = anchorObj;
@@ -177,9 +349,9 @@ class LimbEnergyTrail {
     this.geo = new THREE.BufferGeometry();
     this.geo.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
     this.mat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(colorHex).multiplyScalar(2.4),
+      color: new THREE.Color(colorHex).multiplyScalar(1.35),
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.62,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
       depthWrite: false
@@ -192,7 +364,7 @@ class LimbEnergyTrail {
   }
 
   setColor(hex) {
-    this.mat.color.setHex(hex).multiplyScalar(2.4);
+    this.mat.color.setHex(hex).multiplyScalar(1.35);
   }
 
   update(scene) {
@@ -208,8 +380,7 @@ class LimbEnergyTrail {
     const moved = this._tmp.distanceTo(this._last);
     this._last.copy(this._tmp);
 
-    // Push current sample
-    this.points.unshift({ pos: this._tmp.clone(), width: moved > 0.025 ? 0.09 : 0.02 });
+    this.points.unshift({ pos: this._tmp.clone(), width: moved > 0.025 ? 0.085 : 0.018 });
     if (this.points.length > this.maxPts) this.points.pop();
 
     const arr = this.positions;
@@ -250,6 +421,7 @@ export class FighterRig {
     this.elementHex = initColor;
     this.elementColor = new THREE.Color(initColor);
     this.formId = 'basic';
+    this.weaponId = this.isPlayer ? getEquippedWeapon().id : 'shadow_katana';
 
     this.root = new THREE.Group();
     this.root.name = 'FighterRig';
@@ -265,47 +437,44 @@ export class FighterRig {
       auraLight: new THREE.PointLight(this.elementColor, 1.3, 3.6, 2)
     };
 
+    // Intentionally hidden from frame 0 so no boxy fallback flashes before FBX loads
     this.proceduralGroup = new THREE.Group();
-    this.proceduralGroup.visible = false; // <-- Bas yeh 1 line add karo!
+    this.proceduralGroup.visible = false;
     this.modelGroup.add(this.proceduralGroup);
 
     this.fbxReady = false;
     this.fbxRoot = null;
     this.fbxMixer = null;
     this.fbxClips = {};
+    this._fbxActions = {};
+    this._activeClipAction = null;
     this._onFBXReadyCallbacks = [];
+    this._unsubs = [];
 
     this._boneAnchors = {};
     this._limbTrails = [];
-    this._afterimages = [];
-    this._afterimageCooldown = 0;
 
     this.weaponGroup = null;
     this.twinBladeGroup = null;
-    this.kunaiAnchor = null;
-    this.auraGroup = null;
+    this.leftKunai = null;
+    this.auraGroup = new THREE.Group(); // Empty container (no cylinder/cone lampshade mesh)
+    this.modelGroup.add(this.auraGroup);
     this.cloakMesh = null;
     this.floatingOrbs = [];
     this.headbandTails = [];
-    this._enemyParts = {};
 
     this._lastWorldPos = new THREE.Vector3();
     this._hasLastPos = false;
     this._flowVel = 0;
     this._clock = 0;
+    this._ghostCooldown = 0;
 
     this._buildSkeletonAndBody();
-    if (this.isPlayer) {
-      this._buildMinatoDetails(this.parts.torso, this.parts.head, this.parts.rightArm.hand, this.parts.leftArm.hand);
-    } else {
-      this._buildRoninDetails(this.archetype);
-    }
-    this._buildAura();
-
     this.modelGroup.add(this.parts.auraLight);
     this.parts.auraLight.position.set(0, 1.18, 0.35);
 
     this.setElementColor(this.elementHex);
+    this._bindRigEvents();
     this._initMixamoFBX();
   }
 
@@ -314,17 +483,97 @@ export class FighterRig {
     else this._onFBXReadyCallbacks.push(cb);
   }
 
+  _bindRigEvents() {
+    if (this.isPlayer) {
+      this._unsubs.push(bus.on('armory:weapon_changed', ({ weaponId }) => {
+        if (weaponId) this.equipWeapon(weaponId);
+      }));
+
+      this._unsubs.push(bus.on('player:blade_input', () => {
+        const w = getEquippedWeapon();
+        this.playFBXClip('sword_combo', { timeScale: 1.55 * w.speedBonus, fade: 0.08, lock: true });
+      }));
+
+      this._unsubs.push(bus.on('player:teleport_request', () => {
+        this.playFBXClip('sprint_dash', { timeScale: 1.8, fade: 0.06, lock: false });
+        this.dashGhost();
+      }));
+
+      this._unsubs.push(bus.on('animal:summon', () => {
+        this.playFBXClip('magic_summon', { timeScale: 1.3, fade: 0.08, lock: true });
+      }));
+
+      this._unsubs.push(bus.on(CONST.EVENTS.FORM_EVOLVE, () => {
+        this.playFBXClip('magic_summon', { timeScale: 1.15, fade: 0.08, lock: true });
+      }));
+
+      this._unsubs.push(bus.on('great:step', ({ blockId } = {}) => {
+        if (!blockId) return;
+        const id = String(blockId).toLowerCase();
+        if (id.includes('rasgan') || id.includes('garuda') || id.includes('dive')) {
+          this.playFBXClip('dive_slam', { timeScale: 1.35, fade: 0.08, lock: true });
+        } else if (id.includes('shadow') || id.includes('vyaghra') || id.includes('flash') || id.includes('pincer')) {
+          this.playFBXClip('sprint_dash', { timeScale: 1.65, fade: 0.06, lock: true });
+          this.dashGhost();
+        } else if (id.includes('agni')) {
+          this.playFBXClip('magic_agni', { timeScale: 1.35, fade: 0.08, lock: true });
+        } else if (id.includes('naag') || id.includes('simha')) {
+          this.playFBXClip('magic_summon', { timeScale: 1.35, fade: 0.08, lock: true });
+        } else if (id.includes('jal') || id.includes('prithvi')) {
+          this.playFBXClip('magic_beam', { timeScale: 1.35, fade: 0.08, lock: true });
+        } else if (id.includes('vayu') || id.includes('tejas') || id.includes('fusion')) {
+          this.playFBXClip('magic_area', { timeScale: 1.35, fade: 0.08, lock: true });
+        } else if (id.includes('blade') || id.includes('slash')) {
+          this.playFBXClip('sword_combo', { timeScale: 1.55, fade: 0.08, lock: true });
+        }
+      }));
+
+      this._unsubs.push(bus.on('player:ko', () => {
+        bus.emit('hitstop:request', { duration: 0.4, scale: 0.22 });
+        this.playFBXClip('ko_fall', { fade: 0.08, timeScale: 0.9, lock: true, clamp: true });
+      }));
+    } else {
+      this._unsubs.push(bus.on('enemy:ko', ({ enemy } = {}) => {
+        if (enemy?.rig === this) {
+          bus.emit('hitstop:request', { duration: 0.4, scale: 0.22 });
+          this.playFBXClip('ko_fall', { fade: 0.08, timeScale: 0.9, lock: true, clamp: true });
+        }
+      }));
+    }
+  }
+
+  playFBXClip(clipName, opts = {}) {
+    if (!this.fbxReady || !this.fbxMixer) return false;
+    const resolved = this._fbxActions[clipName]
+      ? clipName
+      : (this._fbxActions.slash ? 'slash' : (this._fbxActions.idle ? 'idle' : null));
+    if (!resolved) return false;
+
+    const action = this._fbxActions[resolved];
+    const isLoop = LOOP_CLIPS.has(resolved) && !opts.clamp;
+    action.setLoop(isLoop ? THREE.LoopRepeat : THREE.LoopOnce, isLoop ? Infinity : 1);
+    action.clampWhenFinished = !isLoop;
+
+    action.reset();
+    action.enabled = true;
+    action.setEffectiveTimeScale(opts.timeScale ?? 1.0);
+    action.setEffectiveWeight(1);
+    action.play();
+
+    if (this._activeClipAction && this._activeClipAction !== action) {
+      this._activeClipAction.crossFadeTo(action, opts.fade ?? 0.1, true);
+    }
+    this._activeClipAction = action;
+    return true;
+  }
+
   async _initMixamoFBX() {
     const data = await loadSharedMixamoAssets();
     if (!data || !data.base) return;
 
-    const cloneFn = SkeletonUtils.clone || SkeletonUtils.default?.clone;
-    if (typeof cloneFn !== 'function') return;
-
-    const fbxClone = cloneFn(data.base);
+    const fbxClone = SkeletonUtils.clone(data.base);
     fbxClone.updateMatrixWorld(true);
 
-    // Apply custom GLSL Fresnel Rim-Light Shader (#04060a jet-black silhouette)
     fbxClone.traverse((child) => {
       if (child.isMesh) {
         child.castShadow = true;
@@ -339,6 +588,14 @@ export class FighterRig {
     this.fbxClips = data.clips;
     this.fbxMixer = new THREE.AnimationMixer(fbxClone);
 
+    for (const [name, clip] of Object.entries(this.fbxClips)) {
+      const act = this.fbxMixer.clipAction(clip);
+      const isLoop = LOOP_CLIPS.has(name);
+      act.setLoop(isLoop ? THREE.LoopRepeat : THREE.LoopOnce, isLoop ? Infinity : 1);
+      act.clampWhenFinished = !isLoop;
+      this._fbxActions[name] = act;
+    }
+
     fbxClone.updateMatrixWorld(true);
     const headBone = findBone(fbxClone, 'mixamorigHead', 'Head');
     const rightHandBone = findBone(fbxClone, 'mixamorigRightHand', 'RightHand');
@@ -351,12 +608,12 @@ export class FighterRig {
 
     const getInvScale = (bone) => {
       if (!bone) return 1;
+      bone.updateWorldMatrix(true, false);
       const ws = new THREE.Vector3();
       bone.getWorldScale(ws);
-      return ws.y > 0.0001 ? 1 / ws.y : 1;
+      return 1 / Math.max(ws.y, 0.0001);
     };
 
-    // 1. Head: Glowing Anime Eyes + Layered Spiky Hair Silhouette
     if (headBone) {
       const inv = getInvScale(headBone);
       const headRig = new THREE.Group();
@@ -401,67 +658,44 @@ export class FighterRig {
       }
     }
 
-    // 2. Right Hand: Curved Energy Katana + Elemental Aura Orb & Trail
     if (rightHandBone) {
       const inv = getInvScale(rightHandBone);
-      const handRig = new THREE.Group();
-      handRig.scale.setScalar(inv);
-      handRig.rotation.set(Math.PI * 0.5, 0, -Math.PI * 0.1);
-      rightHandBone.add(handRig);
+      const trailAnchor = new THREE.Group();
+      trailAnchor.scale.setScalar(inv);
+      rightHandBone.add(trailAnchor);
 
-      const katana = this._buildKatana(0.92, true);
-      handRig.add(katana);
-      this.weaponGroup = katana;
-      this.parts.sword = katana;
-
-      const rOrb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), this.materials.eyeGlow);
+      const rOrb = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 8), this.materials.eyeGlow);
       rOrb.position.set(0, 0.02, 0.04);
-      handRig.add(rOrb);
+      trailAnchor.add(rOrb);
       this._limbTrails.push(new LimbEnergyTrail(rOrb, this.elementHex, 12));
     }
 
-    // 3. Left Hand: Hiraishin Kunai + Aura Orb & Trail
     if (leftHandBone) {
       const inv = getInvScale(leftHandBone);
-      const leftRig = new THREE.Group();
-      leftRig.scale.setScalar(inv);
-      leftRig.rotation.set(Math.PI * 0.5, 0, Math.PI * 0.1);
-      leftHandBone.add(leftRig);
+      const trailAnchor = new THREE.Group();
+      trailAnchor.scale.setScalar(inv);
+      leftHandBone.add(trailAnchor);
 
-      if (this.isPlayer) {
-        const kunai = this._buildHiraishinKunai();
-        leftRig.add(kunai);
-        this.leftKunai = kunai;
-
-        const twin = this._buildKatana(0.82, true);
-        twin.visible = this.formId === 'ultimate';
-        leftRig.add(twin);
-        this.twinBladeGroup = twin;
-      } else {
-        const twin = this._buildKatana(0.74, true);
-        leftRig.add(twin);
-        this.twinBladeGroup = twin;
-      }
-
-      const lOrb = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), this.materials.eyeGlow);
-      leftRig.add(lOrb);
+      const lOrb = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 8), this.materials.eyeGlow);
+      trailAnchor.add(lOrb);
       this._limbTrails.push(new LimbEnergyTrail(lOrb, this.elementHex, 10));
     }
 
-    // 4. Right Foot (mixamorigRightFoot): Elemental Kick Energy Orb & Streak Trail
+    // Equip Armory weapon directly on mixamorigRightHand / LeftHand with 1 / worldScale.y
+    this.equipWeapon(this.isPlayer ? getEquippedWeapon().id : 'shadow_katana');
+
     if (rightFootBone) {
       const inv = getInvScale(rightFootBone);
       const footRig = new THREE.Group();
       footRig.scale.setScalar(inv);
       rightFootBone.add(footRig);
 
-      const footOrb = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), this.materials.eyeGlow);
+      const footOrb = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), this.materials.eyeGlow);
       footOrb.position.set(0, 0, 0.08);
       footRig.add(footOrb);
       this._limbTrails.push(new LimbEnergyTrail(footOrb, this.elementHex, 14));
     }
 
-    // 5. Spine2 (mixamorigSpine2): 5-Segment Flowing Hokage Battle Cloak with Flame-Hem Trim
     if (spine2Bone) {
       const inv = getInvScale(spine2Bone);
       const spineRig = new THREE.Group();
@@ -489,6 +723,109 @@ export class FighterRig {
     this._onFBXReadyCallbacks.length = 0;
   }
 
+  equipWeapon(weaponId = 'shadow_katana') {
+    this.weaponId = weaponId;
+    const def = ARMORY_WEAPONS[weaponId] || ARMORY_WEAPONS.shadow_katana;
+
+    const cleanup = (obj) => {
+      if (!obj) return;
+      obj.parent?.remove(obj);
+      obj.traverse((o) => o.geometry?.dispose?.());
+    };
+    cleanup(this.weaponGroup);
+    cleanup(this.twinBladeGroup);
+    cleanup(this.leftKunai);
+    this.weaponGroup = null;
+    this.twinBladeGroup = null;
+    this.leftKunai = null;
+
+    if (!this.fbxRoot) return;
+
+    if (this.isPlayer && weaponId === 'flying_raijin') {
+      this.weaponGroup = attachMixamoWeapon(
+        this.fbxRoot,
+        'kunai',
+        'Right',
+        new THREE.Euler(Math.PI / 2, 0, 0),
+        { edgeColor: def.color, scale: 0.72 }
+      );
+      this.leftKunai = attachMixamoWeapon(
+        this.fbxRoot,
+        'kunai',
+        'Left',
+        new THREE.Euler(0, 0, Math.PI / 2),
+        { edgeColor: def.color, scale: 0.72 }
+      );
+    } else if (this.isPlayer && weaponId === 'halilintar') {
+      this.weaponGroup = attachMixamoWeapon(
+        this.fbxRoot,
+        'katana',
+        'Right',
+        new THREE.Euler(Math.PI / 2, 0, 0),
+        { edgeColor: 0xffe066, scale: 1.04 }
+      );
+      this.leftKunai = attachMixamoWeapon(
+        this.fbxRoot,
+        'kunai',
+        'Left',
+        new THREE.Euler(0, 0, Math.PI / 2),
+        { edgeColor: 0xffe066, scale: 0.55 }
+      );
+    } else if (this.isPlayer && weaponId === 'sovereign_great') {
+      this.weaponGroup = attachMixamoWeapon(
+        this.fbxRoot,
+        'great',
+        'Right',
+        new THREE.Euler(Math.PI / 2, 0, 0),
+        { edgeColor: 0xffd166, scale: 1.08 }
+      );
+      this.twinBladeGroup = attachMixamoWeapon(
+        this.fbxRoot,
+        'great',
+        'Left',
+        new THREE.Euler(0, 0, Math.PI / 2),
+        { edgeColor: 0xffd166, scale: 0.88 }
+      );
+      if (this.twinBladeGroup) this.twinBladeGroup.visible = this.formId === 'ultimate';
+    } else {
+      const edgeHex = this.isPlayer ? this.elementHex : 0xff3b5c;
+      this.weaponGroup = attachMixamoWeapon(
+        this.fbxRoot,
+        'katana',
+        'Right',
+        new THREE.Euler(Math.PI / 2, 0, 0),
+        { edgeColor: edgeHex, scale: 1.0 }
+      );
+      if (this.isPlayer) {
+        this.leftKunai = attachMixamoWeapon(
+          this.fbxRoot,
+          'kunai',
+          'Left',
+          new THREE.Euler(0, 0, Math.PI / 2),
+          { edgeColor: edgeHex, scale: 0.52 }
+        );
+        this.twinBladeGroup = attachMixamoWeapon(
+          this.fbxRoot,
+          'katana',
+          'Left',
+          new THREE.Euler(0, 0, Math.PI / 2),
+          { edgeColor: 0xffd166, scale: 0.92 }
+        );
+        if (this.twinBladeGroup) this.twinBladeGroup.visible = this.formId === 'ultimate';
+      } else {
+        this.twinBladeGroup = attachMixamoWeapon(
+          this.fbxRoot,
+          'katana',
+          'Left',
+          new THREE.Euler(0, 0, Math.PI / 2),
+          { edgeColor: 0xff3b5c, scale: 0.88 }
+        );
+      }
+    }
+
+    this.parts.sword = this.weaponGroup;
+  }
+
   _createMaterials() {
     const silhouetteShader = createSilhouetteShaderMaterial(this.elementHex);
 
@@ -505,13 +842,13 @@ export class FighterRig {
     });
 
     const eyeGlow = new THREE.MeshBasicMaterial({
-      color: this.elementColor.clone().multiplyScalar(2.8)
+      color: this.elementColor.clone().multiplyScalar(1.45)
     });
 
     const glow = new THREE.MeshStandardMaterial({
       color: this.elementColor,
       emissive: this.elementColor,
-      emissiveIntensity: 3.0,
+      emissiveIntensity: 1.25,
       metalness: 0.35,
       roughness: 0.2
     });
@@ -523,11 +860,10 @@ export class FighterRig {
       side: THREE.DoubleSide
     });
 
-    // Glowing red-orange flame hem trim
     const flame = new THREE.MeshStandardMaterial({
       color: 0xd91c2b,
       emissive: 0xff4d00,
-      emissiveIntensity: 1.35,
+      emissiveIntensity: 0.85,
       roughness: 0.65,
       side: THREE.DoubleSide
     });
@@ -561,23 +897,6 @@ export class FighterRig {
     return obj;
   }
 
-  _sphere(parent, name, pos, scale, mat = this.materials.silhouetteShader) {
-    const obj = this._mesh(new THREE.SphereGeometry(1, 18, 12), mat, parent, name, pos);
-    obj.scale.set(scale[0], scale[1], scale[2]);
-    return obj;
-  }
-
-  _capsuleBetween(parent, name, start, end, radius, mat = this.materials.silhouetteShader) {
-    const a = new THREE.Vector3(start[0], start[1], start[2]);
-    const b = new THREE.Vector3(end[0], end[1], end[2]);
-    const delta = new THREE.Vector3().subVectors(b, a);
-    const len = Math.max(0.002, delta.length() - radius * 1.1);
-    const geo = new THREE.CapsuleGeometry(radius, len, 6, 14);
-    const obj = this._mesh(geo, mat, parent, name, a.clone().add(b).multiplyScalar(0.5).toArray());
-    obj.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
-    return obj;
-  }
-
   _buildSkeletonAndBody() {
     const m = this.materials;
     const pelvis = new THREE.Group();
@@ -586,58 +905,26 @@ export class FighterRig {
     this.parts.pelvis = pelvis;
     this.parts.hips = pelvis;
 
-    this._sphere(pelvis, 'PelvisCore', [0, 0, 0], [0.195, 0.145, 0.12]);
-
     const torso = new THREE.Group();
     torso.position.set(0, 0.23, 0);
     pelvis.add(torso);
     this.parts.torso = torso;
-
-    const chestPoints = [
-      [0.105, -0.24], [0.145, -0.18], [0.18, -0.08], [0.21, 0.03],
-      [0.225, 0.12], [0.185, 0.21], [0.125, 0.25], [0.075, 0.265]
-    ].map(([r, y]) => new THREE.Vector2(r, y));
-
-    const chestMesh = this._mesh(new THREE.LatheGeometry(chestPoints, 24), m.silhouetteShader, torso, 'AthleticTorso');
-    chestMesh.scale.set(1.04, 1.0, 0.78);
 
     const head = new THREE.Group();
     head.position.set(0, 0.38, 0);
     torso.add(head);
     this.parts.head = head;
 
-    this._capsuleBetween(head, 'Neck', [0, -0.13, 0], [0, -0.01, 0], 0.064);
-    this._sphere(head, 'Skull', [0, 0.065, 0], [0.11, 0.145, 0.105]);
-
-    for (const side of [-1, 1]) {
-      const eye = this._mesh(
-        new THREE.BoxGeometry(0.05, 0.017, 0.02),
-        m.eyeGlow,
-        head,
-        `Eye_${side < 0 ? 'L' : 'R'}`,
-        [side * 0.045, 0.085, 0.098]
-      );
-      eye.rotation.z = -side * 0.16;
-      eye.rotation.y = side * 0.2;
-    }
-
     const buildArm = (side) => {
-      const s = side < 0 ? 'L' : 'R';
       const shoulder = new THREE.Group();
       shoulder.position.set(side * 0.245, 0.19, 0);
       torso.add(shoulder);
-      this._sphere(shoulder, `ShoulderCap_${s}`, [0, 0, 0], [0.09, 0.095, 0.09]);
-      this._capsuleBetween(shoulder, `UpperArm_${s}`, [0, -0.01, 0], [0, -0.26, 0], 0.066);
-      this._sphere(shoulder, `ElbowJoint_${s}`, [0, -0.26, 0], [0.066, 0.068, 0.066]);
-
       const elbow = new THREE.Group();
       elbow.position.set(0, -0.26, 0);
       shoulder.add(elbow);
-      this._capsuleBetween(elbow, `Forearm_${s}`, [0, 0.01, 0], [0, -0.25, 0], 0.052);
       const hand = new THREE.Group();
       hand.position.set(0, -0.26, 0);
       elbow.add(hand);
-      this._sphere(hand, `Hand_${s}`, [0, -0.02, 0.012], [0.048, 0.062, 0.045]);
       return { shoulder, elbow, hand };
     };
     this.parts.leftArm = buildArm(-1);
@@ -648,19 +935,15 @@ export class FighterRig {
     this.parts.forearmR = this.parts.rightArm.elbow;
 
     const buildLeg = (side) => {
-      const s = side < 0 ? 'L' : 'R';
       const hip = new THREE.Group();
       hip.position.set(side * 0.11, -0.04, 0);
       pelvis.add(hip);
-      this._sphere(hip, `HipSocket_${s}`, [0, 0, 0], [0.092, 0.10, 0.092]);
-      this._capsuleBetween(hip, `Thigh_${s}`, [0, 0, 0], [0, -0.42, 0], 0.086);
-      this._sphere(hip, `KneeJoint_${s}`, [0, -0.42, 0], [0.075, 0.078, 0.074]);
-
       const knee = new THREE.Group();
       knee.position.set(0, -0.42, 0);
       hip.add(knee);
-      this._capsuleBetween(knee, `Calf_${s}`, [0, 0.02, 0], [0, -0.41, 0], 0.064);
-      const foot = this._sphere(knee, `Foot_${s}`, [0, -0.435, 0.058], [0.072, 0.044, 0.12]);
+      const foot = new THREE.Group();
+      foot.position.set(0, -0.435, 0.058);
+      knee.add(foot);
       return { hip, knee, foot };
     };
     this.parts.leftLeg = buildLeg(-1);
@@ -669,48 +952,8 @@ export class FighterRig {
     this.parts.legR = this.parts.rightLeg.hip;
     this.parts.shinL = this.parts.leftLeg.knee;
     this.parts.shinR = this.parts.rightLeg.knee;
-  }
 
-  _buildMinatoDetails(torso, head, rightHand, leftHand) {
-    const m = this.materials;
-    this._sphere(head, 'HairCap', [0, 0.165, -0.012], [0.124, 0.09, 0.114], m.hairDark);
-    const spikes = [
-      [[-0.075, 0.205, 0.005], [-0.8, 0.55, 0.08], 0.18],
-      [[-0.025, 0.225, 0.005], [-0.25, 0.96, 0.04], 0.19],
-      [[0.035, 0.225, 0.005], [0.30, 0.95, 0.04], 0.19],
-      [[0.09, 0.195, 0.0], [0.82, 0.55, 0.08], 0.17],
-      [[0, 0.215, -0.065], [0.02, 0.95, -0.35], 0.18]
-    ];
-    spikes.forEach(([pos, dir, length], idx) => {
-      const cone = this._mesh(new THREE.ConeGeometry(0.054, length, 8), m.hairDark, head, `HairSpike_${idx}`, pos);
-      cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(...dir).normalize());
-    });
-
-    this._buildSpringCloak(torso, [0, 0.22, -0.11]);
-    this._sphere(torso, 'CloakCollar', [0, 0.23, -0.09], [0.23, 0.075, 0.10], m.cloak);
-
-    this.weaponGroup = this._buildKatana(0.88, true);
-    this.weaponGroup.position.set(0, -0.02, 0.02);
-    this.weaponGroup.rotation.x = Math.PI * 0.5;
-    rightHand.add(this.weaponGroup);
-    this.parts.sword = this.weaponGroup;
-
-    this.twinBladeGroup = this._buildKatana(0.78, true);
-    this.twinBladeGroup.position.set(0, -0.02, 0.02);
-    this.twinBladeGroup.rotation.x = Math.PI * 0.5;
-    leftHand.add(this.twinBladeGroup);
-    this.twinBladeGroup.visible = false;
-
-    this.kunaiAnchor = new THREE.Group();
-    this.kunaiAnchor.position.set(-0.19, 0.01, 0.08);
-    this.kunaiAnchor.rotation.set(0.55, 0, -0.3);
-    this.parts.pelvis.add(this.kunaiAnchor);
-    this.kunaiAnchor.add(this._buildHiraishinKunai());
-
-    this.leftKunai = this._buildHiraishinKunai();
-    this.leftKunai.position.set(0, -0.02, 0.02);
-    this.leftKunai.rotation.x = Math.PI * 0.5;
-    leftHand.add(this.leftKunai);
+    this._mesh(new THREE.BoxGeometry(0.01, 0.01, 0.01), m.cloth, pelvis, 'Anchor');
   }
 
   _makeClothPanel(name, width, length, material, index, total, isScarf = false) {
@@ -820,128 +1063,62 @@ export class FighterRig {
     }
   }
 
-  _buildKatana(length = 0.88, glowingEdge = true) {
-    const g = new THREE.Group();
-    this._capsuleBetween(g, 'KatanaGrip', [0, -0.10, 0], [0, 0.09, 0], 0.017, this.materials.metal);
-    this._mesh(new THREE.BoxGeometry(0.11, 0.018, 0.024), this.materials.metal, g, 'KatanaGuard', [0, 0.095, 0]);
+  // Translucent golden dash afterimage speed-ghost (opacity 0.28, moves 0.45m back, fades in 0.3s)
+  dashGhost(colorHex = 0xffc84a) {
+    const scene = this.root.parent;
+    if (!scene) return;
 
-    // Sleek curved Katana silhouette + glowing energy edge
-    const curveSpine = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0.10, 0),
-      new THREE.Vector3(0, 0.10 + length * 0.52, -0.018),
-      new THREE.Vector3(0, 0.10 + length, -0.065)
-    ]);
-    this._mesh(new THREE.TubeGeometry(curveSpine, 12, 0.014, 6, false), this.materials.hairDark, g, 'KatanaSpine');
+    const source = this.fbxReady && this.fbxRoot ? this.fbxRoot : this.root;
+    const ghost = SkeletonUtils.clone(source);
 
-    if (glowingEdge) {
-      const curveEdge = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(0, 0.10, 0.012),
-        new THREE.Vector3(0, 0.10 + length * 0.52, -0.004),
-        new THREE.Vector3(0, 0.10 + length, -0.052)
-      ]);
-      this._mesh(new THREE.TubeGeometry(curveEdge, 12, 0.009, 6, false), this.materials.glow, g, 'KatanaEdge');
-    }
-    return g;
-  }
+    // Sync world transform of root/modelGroup
+    this.root.updateMatrixWorld(true);
+    const wp = new THREE.Vector3();
+    const wq = new THREE.Quaternion();
+    const ws = new THREE.Vector3();
+    source.getWorldPosition(wp);
+    source.getWorldQuaternion(wq);
+    source.getWorldScale(ws);
 
-  _buildHiraishinKunai() {
-    const k = new THREE.Group();
-    this._capsuleBetween(k, 'KunaiHandle', [0, -0.08, 0], [0, 0.06, 0], 0.014, this.materials.metal);
-    this._capsuleBetween(k, 'KunaiPoint', [0, 0.06, 0], [0, 0.19, 0], 0.013, this.materials.glow);
-    for (const s of [-1, 1]) {
-      this._capsuleBetween(k, 'KunaiProng', [0, 0.09, 0], [s * 0.048, 0.15, 0], 0.008, this.materials.metal);
-    }
-    return k;
-  }
-
-  _buildRoninDetails(archetype = 'ronin') {
-    const m = this.materials;
-    const head = this.parts.head;
-    const torso = this.parts.torso;
-
-    const hat = this._mesh(new THREE.ConeGeometry(0.36, 0.15, 22), m.cloth, head, 'SamuraiKasa', [0, 0.21, 0]);
-    hat.scale.z = 0.88;
-    this._enemyParts.kasa = hat;
-
-    for (const side of [-1, 1]) {
-      const sh = side < 0 ? this.parts.leftArm.shoulder : this.parts.rightArm.shoulder;
-      this._sphere(sh, 'ShoulderPlateTop', [side * 0.03, 0.04, 0], [0.145, 0.065, 0.125], m.metal);
-    }
-
-    this.weaponGroup = this._buildKatana(0.76, true);
-    this.weaponGroup.position.set(0, -0.02, 0.02);
-    this.weaponGroup.rotation.x = Math.PI * 0.5;
-    this.parts.rightArm.hand.add(this.weaponGroup);
-    this.parts.sword = this.weaponGroup;
-
-    this.twinBladeGroup = this._buildKatana(0.68, true);
-    this.twinBladeGroup.position.set(0, -0.02, 0.02);
-    this.twinBladeGroup.rotation.x = Math.PI * 0.5;
-    this.parts.leftArm.hand.add(this.twinBladeGroup);
-
-    this._buildRoninFlowMantle(torso);
-    if (archetype === 'boss') hat.visible = false;
-  }
-
-  _buildAura() {
-    this.auraGroup = new THREE.Group();
-    this.modelGroup.add(this.auraGroup);
-    this.auraGroup.visible = false;
-
-    this.auraMat = new THREE.MeshBasicMaterial({
-      color: 0xffd166,
-      transparent: true,
-      opacity: 0.24,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide
-    });
-    const auraCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.75, 1.95, 14, 1, true), this.auraMat);
-    auraCyl.position.y = 0.98;
-    this.auraGroup.add(auraCyl);
-
-    for (let i = 0; i < 4; i++) {
-      const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.08, 0), this.auraMat);
-      orb.position.set(Math.cos(i * 1.57) * 0.92, 1.3 + (i % 2) * 0.3, Math.sin(i * 1.57) * 0.92);
-      orb.visible = false;
-      this.modelGroup.add(orb);
-      this.floatingOrbs.push(orb);
-    }
-  }
-
-  // Spawn brief translucent afterimage speed-ghost during dashes or teleports
-  spawnAfterimage(colorHex = null) {
-    const parent = this.root.parent;
-    if (!parent) return;
-    const col = colorHex ?? this.elementHex;
-
-    const ghostGroup = new THREE.Group();
-    ghostGroup.position.copy(this.root.position);
-    ghostGroup.rotation.copy(this.root.rotation);
+    ghost.position.copy(wp);
+    ghost.quaternion.copy(wq);
+    ghost.scale.copy(ws);
 
     const ghostMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(col).multiplyScalar(1.35),
+      color: colorHex,
       transparent: true,
-      opacity: 0.45,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.28,
       depthWrite: false
     });
 
-    // Core silhouette torso + head + limbs snapshot
-    const bodySnap = new THREE.Mesh(new THREE.CapsuleGeometry(0.19, 0.65, 4, 10), ghostMat);
-    bodySnap.position.y = 1.15;
-    ghostGroup.add(bodySnap);
+    ghost.traverse((o) => {
+      if (o.isMesh) {
+        o.frustumCulled = false;
+        o.material = ghostMat;
+      }
+    });
 
-    const headSnap = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), ghostMat);
-    headSnap.position.y = 1.72;
-    ghostGroup.add(headSnap);
+    scene.add(ghost);
 
-    const legSnap = new THREE.Mesh(new THREE.CapsuleGeometry(0.10, 0.55, 4, 8), ghostMat);
-    legSnap.position.set(0, 0.45, 0);
-    ghostGroup.add(legSnap);
+    const dirSign = this.root.rotation.y === 0 ? 1 : -1;
+    gsap.to(ghost.position, {
+      x: ghost.position.x - dirSign * 0.45,
+      duration: 0.28,
+      ease: 'power2.out'
+    });
+    gsap.to(ghostMat, {
+      opacity: 0,
+      duration: 0.3,
+      ease: 'power2.in',
+      onComplete: () => {
+        scene.remove(ghost);
+        ghostMat.dispose();
+      }
+    });
+  }
 
-    parent.add(ghostGroup);
-    this._afterimages.push({ group: ghostGroup, mat: ghostMat, life: 0.28, maxLife: 0.28 });
+  spawnAfterimage(colorHex = 0xffc84a) {
+    this.dashGhost(colorHex);
   }
 
   _simulateCloth(panel, dt, wind, velY = 0) {
@@ -992,21 +1169,16 @@ export class FighterRig {
 
     const accent = this.isPlayer ? (form.stage >= 3 ? 0xffd166 : this.elementHex) : this.accentHex;
     this.setElementColor(accent);
-    this.materials.silhouetteShader.uniforms.uRimStrength.value = form.stage >= 3 ? 2.1 : (form.stage >= 2 ? 1.8 : 1.6);
-
-    this.auraGroup.visible = form.stage >= 2;
-    this.auraMat.color.setHex(form.auraColor);
-    this.auraMat.opacity = form.stage >= 3 ? 0.32 : 0.16;
+    this.materials.silhouetteShader.uniforms.uEdgeStrength.value = form.stage >= 3 ? 3.2 : (form.stage >= 2 ? 3.0 : 1.55);
 
     const isUlt = form.stage >= 3;
     if (this.parts.cloakRoot) this.parts.cloakRoot.visible = this.isPlayer || isUlt;
     if (this.materials.cloak) {
       this.materials.cloak.emissive.setHex(isUlt ? 0xffa630 : 0x000000);
-      this.materials.cloak.emissiveIntensity = isUlt ? 0.42 : 0.0;
+      this.materials.cloak.emissiveIntensity = isUlt ? 0.48 : 0.0;
     }
     if (this.twinBladeGroup && this.isPlayer) this.twinBladeGroup.visible = isUlt;
     if (this.leftKunai) this.leftKunai.visible = !isUlt;
-    for (const orb of this.floatingOrbs) orb.visible = isUlt;
   }
 
   setElementColor(hex) {
@@ -1016,33 +1188,24 @@ export class FighterRig {
 
     this.materials.glow.color.copy(this.elementColor);
     this.materials.glow.emissive.copy(this.elementColor);
-    this.materials.eyeGlow.color.copy(this.elementColor).multiplyScalar(2.8);
+    this.materials.eyeGlow.color.copy(this.elementColor).multiplyScalar(1.45);
     this.parts.auraLight.color.copy(this.elementColor);
-    this.materials.silhouetteShader.uniforms.uRimColor.value.copy(this.elementColor);
+    this.materials.silhouetteShader.uniforms.uEdgeColor.value.copy(this.elementColor);
 
     for (const trail of this._limbTrails) trail.setColor(this.elementHex);
     return this;
   }
 
   flashHit(hex = 0xff2a4c) {
-    this.materials.glow.color.setHex(hex);
-    this.materials.glow.emissive.setHex(hex);
-    this.materials.eyeGlow.color.setHex(hex).multiplyScalar(2.8);
-    this.materials.silhouetteShader.uniforms.uRimColor.value.setHex(hex);
-    this.materials.silhouetteShader.uniforms.uRimStrength.value = 2.6;
+    // Minimal crisp rim highlight on hit (no red body wash)
+    this.materials.silhouetteShader.uniforms.uEdgeColor.value.setHex(hex);
     setTimeout(() => {
       const form = FORM_STATS[this.formId] || FORM_STATS.basic;
       const normal = this.isPlayer ? (form.stage >= 3 ? 0xffd166 : this.elementHex) : this.elementHex;
-      if (this.materials?.glow) {
-        this.materials.glow.color.setHex(normal);
-        this.materials.glow.emissive.setHex(normal);
-        this.materials.eyeGlow.color.setHex(normal).multiplyScalar(2.8);
-      }
       if (this.materials?.silhouetteShader) {
-        this.materials.silhouetteShader.uniforms.uRimColor.value.setHex(normal);
-        this.materials.silhouetteShader.uniforms.uRimStrength.value = form.stage >= 3 ? 2.1 : 1.6;
+        this.materials.silhouetteShader.uniforms.uEdgeColor.value.setHex(normal);
       }
-    }, 115);
+    }, 90);
   }
 
   updateVisuals(dt, time, speedNorm = 0) {
@@ -1063,25 +1226,10 @@ export class FighterRig {
     this._flowVel += (horizSpeed - this._flowVel) * Math.min(1, safeDt * 11);
     const wind = this._flowVel * 5.8;
 
-    // Auto-spawn afterimage ghost during high-speed dash/teleport
-    this._afterimageCooldown = Math.max(0, this._afterimageCooldown - safeDt);
-    if (this._flowVel > 1.05 && this._afterimageCooldown <= 0) {
-      this._afterimageCooldown = 0.075;
-      this.spawnAfterimage();
-    }
-
-    // Update & fade afterimages
-    for (let i = this._afterimages.length - 1; i >= 0; i--) {
-      const g = this._afterimages[i];
-      g.life -= safeDt;
-      if (g.life <= 0) {
-        g.group.parent?.remove(g.group);
-        g.group.traverse((o) => o.geometry?.dispose?.());
-        g.mat.dispose();
-        this._afterimages.splice(i, 1);
-      } else {
-        g.mat.opacity = 0.45 * (g.life / g.maxLife);
-      }
+    this._ghostCooldown = Math.max(0, this._ghostCooldown - safeDt);
+    if (this._flowVel > 1.05 && this._ghostCooldown <= 0) {
+      this._ghostCooldown = 0.09;
+      this.dashGhost();
     }
 
     this.parts.auraLight.intensity = 1.05 + Math.sin(this._clock * 3.0) * 0.2 + wind * 0.04;
@@ -1098,20 +1246,9 @@ export class FighterRig {
       this.parts.cloakRoot.rotation.z = Math.sin(this._clock * 1.5) * 0.018;
     }
 
-    // Update hand & foot anime energy trails
     const sceneParent = this.root.parent;
     if (sceneParent) {
       for (const trail of this._limbTrails) trail.update(sceneParent);
-    }
-
-    if (this.floatingOrbs.length && this.floatingOrbs[0].visible) {
-      this.auraMat.opacity = 0.26 + Math.sin(this._clock * 6) * 0.06;
-      for (let i = 0; i < this.floatingOrbs.length; i++) {
-        const a = this._clock * 2.3 + (i / this.floatingOrbs.length) * Math.PI * 2;
-        const orb = this.floatingOrbs[i];
-        orb.position.set(Math.cos(a) * 0.92, 1.32 + Math.sin(this._clock * 3 + i) * 0.15, Math.sin(a) * 0.92);
-        orb.rotation.y += safeDt * 4;
-      }
     }
   }
 
@@ -1130,15 +1267,11 @@ export class FighterRig {
   }
 
   dispose() {
+    for (const u of this._unsubs) u?.();
+    this._unsubs.length = 0;
     this.fbxMixer?.stopAllAction?.();
     for (const trail of this._limbTrails) trail.dispose();
     this._limbTrails.length = 0;
-    for (const g of this._afterimages) {
-      g.group.parent?.remove(g.group);
-      g.group.traverse((o) => o.geometry?.dispose?.());
-      g.mat.dispose();
-    }
-    this._afterimages.length = 0;
     this.root.traverse((o) => {
       if (o.geometry) o.geometry.dispose?.();
       if (o.material) {

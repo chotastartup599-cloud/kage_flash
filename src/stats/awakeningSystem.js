@@ -1,29 +1,29 @@
 // KAGE FLASH — Awakening Bar (0-100%) & GREAT Charge Tokens
-// Fills via combo finisher (+15), perfect parry (+12), low HP (+25).
-// At 100% -> Form Evolve ready (Basic -> Advanced -> Ultimate).
-// GREAT Charge tokens: Base 1 + Evolved +1 (max 2). Start-gate locked 8s or 6 hits.
+// Fills reliably via combos (+4 light / +15 heavy), parries (+12), and low HP (<40% -> +25).
+// Immediately reveals glowing EVOLVE button + enables [G] key at 100%.
+// Evolving triggers 0.4s chakra shockwave, +1 GREAT charge (max 2), and carries over across rounds.
 
 import { CONST } from '../core/constants.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
 import { FORM_ORDER, getNextFormId, getFormData } from '../config/formStats.js';
 import { bus } from '../core/eventBus.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
+import { touchControls } from '../ui/touchControls.js';
 
 export class AwakeningSystem {
   constructor() {
-    this.value = 0;              // 0..100
-    this.max = COMBAT_BALANCE.FORMS.AWAKENING_MAX;
+    this.value = 0;
+    this.max = COMBAT_BALANCE.FORMS.AWAKENING_MAX || 100;
     this.formId = 'basic';
     this.formIndex = 0;
 
-    // GREAT charge tokens
-    this.greatCharges = COMBAT_BALANCE.GREAT_COMBO.BASE_CHARGES;
-    this.greatMaxCharges = COMBAT_BALANCE.GREAT_COMBO.BASE_CHARGES;
+    this.greatCharges = COMBAT_BALANCE.GREAT_COMBO.BASE_CHARGES || 1;
+    this.greatMaxCharges = COMBAT_BALANCE.GREAT_COMBO.BASE_CHARGES || 1;
 
-    // Start gate
     this.roundTime = 0;
     this.hitsThisRound = 0;
     this.greatUnlocked = false;
+    this._readyAnnounced = false;
 
     this._initialized = false;
     this._unsubs = [];
@@ -33,17 +33,18 @@ export class AwakeningSystem {
     if (this._initialized) return;
     this._initialized = true;
 
-    this._unsubs.push(bus.on('awakening:gain', (d) => this.gain(d.amount || 0, d.reason)));
-    this._unsubs.push(bus.on(CONST.EVENTS.HIT_LANDED, ({ heavy }) => {
+    this._unsubs.push(bus.on('awakening:gain', (d) => this.gain(d?.amount || 0, d?.reason)));
+    this._unsubs.push(bus.on(CONST.EVENTS.HIT_LANDED, ({ heavy } = {}) => {
       this.hitsThisRound++;
-      if (heavy) this.gain(COMBAT_BALANCE.FORMS.GAIN_ON_FINISHER, 'finisher');
+      const amt = heavy ? (COMBAT_BALANCE.FORMS.GAIN_ON_FINISHER || 15) : 5;
+      this.gain(amt, heavy ? 'finisher' : 'combo_hit');
       this._checkStartGate();
     }));
     this._unsubs.push(bus.on('combo:finisher', () => {
-      this.gain(COMBAT_BALANCE.FORMS.GAIN_ON_FINISHER, 'combo_finisher');
+      this.gain(COMBAT_BALANCE.FORMS.GAIN_ON_FINISHER || 15, 'combo_finisher');
     }));
     this._unsubs.push(bus.on('parry:success', () => {
-      this.gain(COMBAT_BALANCE.FORMS.GAIN_ON_PARRY, 'parry');
+      this.gain(COMBAT_BALANCE.FORMS.GAIN_ON_PARRY || 12, 'parry');
     }));
     this._unsubs.push(bus.on('great:charge_consume', () => this.consumeGreatCharge()));
     this._unsubs.push(bus.on('great:qte_success', () => {
@@ -55,18 +56,13 @@ export class AwakeningSystem {
       this.hitsThisRound = 0;
       this.greatUnlocked = false;
       this._resetGreatChargesForForm();
+      touchControls.setFormEvolveVisible(this.canEvolve());
       bus.emit('great:availability', { unlocked: false, charges: this.greatCharges, max: this.greatMaxCharges });
       bus.emit(CONST.EVENTS.AWAKEN_CHANGE, { value: this.value, max: this.max, canEvolve: this.canEvolve() });
     }));
 
     this._unsubs.push(bus.on('match:new', () => {
-      // New match -> reset to Basic form
-      this.formId = 'basic';
-      this.formIndex = 0;
-      this.value = 0;
-      this._resetGreatChargesForForm();
-      bus.emit('form:reset', { formId: 'basic' });
-      bus.emit(CONST.EVENTS.AWAKEN_CHANGE, { value: this.value, max: this.max, canEvolve: false });
+      this.resetForMatch();
     }));
 
     this._unsubs.push(bus.on('ui:form_evolve_click', () => this.tryEvolve()));
@@ -74,28 +70,39 @@ export class AwakeningSystem {
 
   _resetGreatChargesForForm() {
     const form = getFormData(this.formId);
-    this.greatMaxCharges = form.greatCharges || 1;
-    // Base form starts with 1; evolved forms get max 2 total
-    this.greatCharges = Math.min(this.greatMaxCharges, Math.max(1, this.greatMaxCharges - (this.formIndex === 0 ? 0 : 1)));
-    if (this.formIndex > 0) this.greatCharges = this.greatMaxCharges;
+    this.greatMaxCharges = form.greatCharges || (this.formIndex > 0 ? 2 : 1);
+    this.greatCharges = this.greatMaxCharges;
   }
 
   gain(amount, reason = 'generic') {
     if (amount <= 0) return;
     if (this.formIndex >= FORM_ORDER.length - 1) {
-      // Ultimate reached -> bar stays full
       this.value = this.max;
+      touchControls.setFormEvolveVisible(false);
       return;
     }
+
+    const prevCan = this.canEvolve();
     this.value = Math.min(this.max, this.value + amount);
+    const canNow = this.canEvolve();
+
+    touchControls.setFormEvolveVisible(canNow);
+
     bus.emit(CONST.EVENTS.AWAKEN_CHANGE, {
       value: this.value,
       max: this.max,
-      canEvolve: this.canEvolve(),
+      canEvolve: canNow,
       reason
     });
-    if (this.value >= this.max) {
+
+    if (canNow && !prevCan) {
+      this._readyAnnounced = true;
       bus.emit('awakening:ready', { nextForm: getNextFormId(this.formId) });
+      bus.emit('banner:show', {
+        title: 'AWAKENING READY!',
+        sub: 'PRESS [G] OR TAP EVOLVE',
+        ms: 1300
+      });
       bus.emit(CONST.EVENTS.SFX, { id: 'awaken_ready' });
     }
   }
@@ -113,11 +120,18 @@ export class AwakeningSystem {
     this.formId = nextId;
     this.formIndex = FORM_ORDER.indexOf(nextId);
     this.value = 0;
+    this._readyAnnounced = false;
+    touchControls.setFormEvolveVisible(false);
 
-    // Evolved form gets extra GREAT charge (+1, up to max 2)
+    // Evolved form grants +1 GREAT Finisher Charge (up to 2)
     const form = getFormData(nextId);
-    this.greatMaxCharges = form.greatCharges || 2;
-    this.greatCharges = this.greatMaxCharges;
+    this.greatMaxCharges = Math.min(2, form.greatCharges || (this.greatMaxCharges + 1));
+    this.greatCharges = Math.min(2, this.greatCharges + 1);
+
+    // 0.4s Chakra Shockwave Explosion on Evolve
+    bus.emit('hitstop:request', { duration: 0.4, scale: 0.25 });
+    bus.emit('camera:shake_request', { amount: 0.65 });
+    bus.emit('silhouette:pulse', { seconds: 4.5 });
 
     bus.emit(CONST.EVENTS.FORM_EVOLVE, {
       formId: nextId,
@@ -127,6 +141,8 @@ export class AwakeningSystem {
       energyRefill: true
     });
     bus.emit('form:evolved', { formId: nextId, formIndex: this.formIndex, stage: form.stage, energyRefill: true });
+    bus.emit('energy:gain', { amount: 100, reason: 'form_evolve' });
+    bus.emit('great:availability', { unlocked: this.greatUnlocked, charges: this.greatCharges, max: this.greatMaxCharges });
     bus.emit(CONST.EVENTS.AWAKEN_CHANGE, { value: 0, max: this.max, canEvolve: false });
     bus.emit(CONST.EVENTS.SFX, { id: 'form_evolve' });
     this._checkStartGate();
@@ -161,9 +177,9 @@ export class AwakeningSystem {
     return this.greatUnlocked && this.greatCharges > 0;
   }
 
-  // Drain awakening when enemy GREAT hits player
   drainForEnemyGreat(amount = COMBAT_BALANCE.GREAT_COMBO.OPPONENT_AWAKEN_DRAIN) {
     this.value = Math.max(0, this.value - amount);
+    touchControls.setFormEvolveVisible(this.canEvolve());
     bus.emit(CONST.EVENTS.AWAKEN_CHANGE, {
       value: this.value,
       max: this.max,
@@ -183,11 +199,13 @@ export class AwakeningSystem {
     this.formId = 'basic';
     this.formIndex = 0;
     this.value = 0;
+    this._readyAnnounced = false;
     this.greatMaxCharges = 1;
     this.greatCharges = 1;
     this.roundTime = 0;
     this.hitsThisRound = 0;
     this.greatUnlocked = false;
+    touchControls.setFormEvolveVisible(false);
     bus.emit('form:reset', { formId: 'basic' });
     bus.emit(CONST.EVENTS.AWAKEN_CHANGE, { value: 0, max: this.max, canEvolve: false });
   }
