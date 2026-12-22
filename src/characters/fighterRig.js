@@ -1,8 +1,6 @@
-// KAGE FLASH — Mixamo 17-Animation FBX Rig + Custom Fresnel Silhouette + ExtrudeGeometry Weapons
+// KAGE FLASH — Mixamo 28-Animation FBX Rig + Failed Recovery + Stage 1 Chakra
 // Imports SkeletonUtils & FBXLoader strictly from three/addons/.
 // Exports BOTH FighterRig class AND loadSharedMixamoAssets().
-// Removes cylinder/cone lampshade aura, implements Mixamo 0.01 bone world-scale compensation,
-// and provides dashGhost() golden afterimages.
 
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
@@ -11,6 +9,7 @@ import { gsap } from 'gsap';
 import { CONST } from '../core/constants.js';
 import { bus } from '../core/eventBus.js';
 import { FORM_STATS } from '../config/formStats.js';
+import { inputManager } from '../input/inputManager.js';
 
 export const ARMORY_STORAGE_KEY = 'kage_flash_armory_weapon';
 
@@ -93,7 +92,6 @@ export function createWeapon(type = 'katana', opts = {}) {
     blade.lineTo(-w * 0.35, len);
     blade.quadraticCurveTo(-w * 0.85, len * 0.48, 0, 0);
   } else {
-    // 3-pronged Hiraishin Kunai profile
     blade.moveTo(0, 0);
     blade.lineTo(0.18, 0.7);
     blade.lineTo(0.09, 0.64);
@@ -115,7 +113,6 @@ export function createWeapon(type = 'katana', opts = {}) {
   mesh.scale.setScalar(bladeScale);
   g.add(mesh);
 
-  // Glowing cutting edge strip
   if (type !== 'kunai') {
     const edgeMesh = new THREE.Mesh(extrude, glowMat);
     edgeMesh.scale.set(bladeScale * 1.04, bladeScale * 1.01, 0.45);
@@ -123,7 +120,6 @@ export function createWeapon(type = 'katana', opts = {}) {
     g.add(edgeMesh);
   }
 
-  // Hilt + Tsuba guard
   const handle = new THREE.Mesh(
     new THREE.CylinderGeometry(0.025, 0.025, 0.28, 10),
     type === 'kunai' ? metalMat : glowMat
@@ -190,14 +186,41 @@ const MODEL_PATHS = {
     magic_beam: '/models/magic_beam.fbx',
     sprint_dash: '/models/sprint_dash.fbx',
     hit_heavy: '/models/hit_heavy.fbx',
-    ko_fall: '/models/ko_fall.fbx'
+    ko_fall: '/models/ko_fall.fbx',
+    // 11 Newly Integrated Mixamo FBX Animations (28 Total)
+    jump: '/models/jump.fbx',
+    flying_kick: '/models/flying_kick.fbx',
+    spin_kick: '/models/spin_kick.fbx',
+    uppercut: '/models/uppercut.fbx',
+    punch_hit: '/models/punch_hit.fbx',
+    kick_hit: '/models/kick_hit.fbx',
+    hit_combo: '/models/hit_combo.fbx',
+    get_up: '/models/get_up.fbx',
+    backflip: '/models/backflip.fbx',
+    tornado_kick: '/models/tornado_kick.fbx',
+    victory_pose: '/models/victory_pose.fbx'
   }
 };
 
 const LOOP_CLIPS = new Set(['idle', 'run', 'block', 'sprint_dash']);
 
+const CLIP_FALLBACKS = {
+  jump: 'run',
+  flying_kick: 'kick_high',
+  spin_kick: 'kick_high',
+  tornado_kick: 'kick_high',
+  uppercut: 'punch',
+  backflip: 'sprint_dash',
+  punch_hit: 'hit',
+  kick_hit: 'hit',
+  hit_combo: 'hit_heavy',
+  get_up: 'idle',
+  victory_pose: 'idle'
+};
+
 let _sharedFBXPromise = null;
 let _sharedFBXData = null;
+const _sharedFBXGeometries = new Set();
 
 async function _fetchFBXSafe(loader, url) {
   try {
@@ -255,6 +278,9 @@ export async function loadSharedMixamoAssets() {
       if (obj.name && obj.name.includes('mixamorig:')) {
         obj.name = obj.name.replace(/mixamorig:/g, 'mixamorig');
       }
+      if (obj.geometry) {
+        _sharedFBXGeometries.add(obj.geometry);
+      }
     });
 
     const entries = Object.entries(MODEL_PATHS.anims);
@@ -264,7 +290,8 @@ export async function loadSharedMixamoAssets() {
           const fbxAnim = await _fetchFBXSafe(loader, url);
           const rawClip = fbxAnim?.animations?.[0] || null;
           return [clipName, _stripRootDriftAndNormalizeClip(rawClip, clipName)];
-        } catch {
+        } catch (err) {
+          console.warn(`[FighterRig] Anim parse fallback for ${clipName}:`, err?.message || err);
           return [clipName, null];
         }
       })
@@ -302,8 +329,8 @@ function createSilhouetteShaderMaterial(rimColorHex = 0x00e5ff) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uEdgeColor: { value: new THREE.Color(rimColorHex) },
-      uEdgeStrength: { value: 1.55 },
-      uRimPower: { value: 2.8 },
+      uEdgeStrength: { value: 2.4 },
+      uRimPower: { value: 2.2 },
       uBaseColor: { value: new THREE.Color(0x04060a) }
     },
     vertexShader: `
@@ -348,10 +375,21 @@ class LimbEnergyTrail {
     this.positions = new Float32Array(maxPts * 6);
     this.geo = new THREE.BufferGeometry();
     this.geo.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
+
+    const indices = [];
+    for (let i = 0; i < maxPts - 1; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+    this.geo.setIndex(indices);
+
     this.mat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(colorHex).multiplyScalar(1.35),
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.72,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
       depthWrite: false
@@ -375,19 +413,20 @@ class LimbEnergyTrail {
     if (!this._hasLast) {
       this._last.copy(this._tmp);
       this._hasLast = true;
+      for (let i = 0; i < this.maxPts; i++) {
+        this.points.push({ pos: this._tmp.clone(), width: 0.022 });
+      }
     }
 
     const moved = this._tmp.distanceTo(this._last);
     this._last.copy(this._tmp);
 
-    this.points.unshift({ pos: this._tmp.clone(), width: moved > 0.025 ? 0.085 : 0.018 });
+    this.points.unshift({ pos: this._tmp.clone(), width: moved > 0.02 ? 0.11 : 0.022 });
     if (this.points.length > this.maxPts) this.points.pop();
 
     const arr = this.positions;
-    const count = this.points.length;
     for (let i = 0; i < this.maxPts; i++) {
-      const idx = Math.min(i, Math.max(0, count - 1));
-      const p = count ? this.points[idx] : { pos: this._tmp, width: 0 };
+      const p = this.points[Math.min(i, this.points.length - 1)];
       const taper = (1 - i / this.maxPts) * p.width;
       const base = i * 6;
       arr[base] = p.pos.x;
@@ -434,10 +473,10 @@ export class FighterRig {
     this.parts = {
       cloakPanels: [],
       scarfPanels: [],
-      auraLight: new THREE.PointLight(this.elementColor, 1.3, 3.6, 2)
+      auraLight: new THREE.PointLight(this.elementColor, 1.45, 3.8, 2)
     };
 
-    // Intentionally hidden from frame 0 so no boxy fallback flashes before FBX loads
+    // Intentionally kept hidden so no boxy fallback flashes before FBX loads
     this.proceduralGroup = new THREE.Group();
     this.proceduralGroup.visible = false;
     this.modelGroup.add(this.proceduralGroup);
@@ -448,16 +487,23 @@ export class FighterRig {
     this.fbxClips = {};
     this._fbxActions = {};
     this._activeClipAction = null;
+    this._animController = null;
     this._onFBXReadyCallbacks = [];
     this._unsubs = [];
 
+    this._cinematicLock = false;
+    this._isKO = false;
+    this._recoveryTL = null;
+
     this._boneAnchors = {};
     this._limbTrails = [];
+    this._chakraEmbers = null;
+    this._chakraEmberData = [];
 
     this.weaponGroup = null;
     this.twinBladeGroup = null;
     this.leftKunai = null;
-    this.auraGroup = new THREE.Group(); // Empty container (no cylinder/cone lampshade mesh)
+    this.auraGroup = new THREE.Group();
     this.modelGroup.add(this.auraGroup);
     this.cloakMesh = null;
     this.floatingOrbs = [];
@@ -470,6 +516,7 @@ export class FighterRig {
     this._ghostCooldown = 0;
 
     this._buildSkeletonAndBody();
+    this._buildStage1ChakraEmbers();
     this.modelGroup.add(this.parts.auraLight);
     this.parts.auraLight.position.set(0, 1.18, 0.35);
 
@@ -483,58 +530,227 @@ export class FighterRig {
     else this._onFBXReadyCallbacks.push(cb);
   }
 
+  _buildStage1ChakraEmbers() {
+    const COUNT = 20;
+    const positions = new Float32Array(COUNT * 3);
+    for (let i = 0; i < COUNT; i++) {
+      const ang = (i / COUNT) * Math.PI * 2;
+      const rad = 0.28 + Math.random() * 0.28;
+      const y = 0.06 + Math.random() * 1.45;
+      positions[i * 3] = Math.cos(ang) * rad;
+      positions[i * 3 + 1] = y;
+      positions[i * 3 + 2] = Math.sin(ang) * rad;
+      this._chakraEmberData.push({
+        ang,
+        rad,
+        y,
+        speed: 0.75 + Math.random() * 0.85,
+        spin: (i % 2 === 0 ? 1 : -1) * (1.2 + Math.random() * 1.1)
+      });
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.PointsMaterial({
+      color: this.elementHex,
+      size: 0.11,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    this._chakraEmbers = new THREE.Points(geo, mat);
+    this._chakraEmbers.name = 'Stage1ChakraEmbers';
+    this.modelGroup.add(this._chakraEmbers);
+  }
+
+  _clearCinematicState() {
+    if (this._recoveryTL) {
+      this._recoveryTL.kill();
+      this._recoveryTL = null;
+    }
+    this._cinematicLock = false;
+    this._isKO = false;
+    if (this.fbxReady) {
+      this.playFBXClip('idle', { fade: 0.08, timeScale: 1.0, lock: false });
+    }
+    this._animController?.resetState?.();
+  }
+
+  playFailedRecovery() {
+    this._cinematicLock = true;
+    this._isKO = true;
+    if (this._recoveryTL) {
+      this._recoveryTL.kill();
+      this._recoveryTL = null;
+    }
+
+    if (!this.fbxReady || !this.fbxMixer) return;
+
+    const getUp = this._fbxActions.get_up || this._fbxActions.hit_heavy || this._fbxActions.idle;
+    const koFall = this._fbxActions.ko_fall || this._fbxActions.hit_heavy;
+    if (!getUp || !koFall) return;
+
+    // Sequence within 4.0s dramatic slow-mo finish:
+    // 0.00s -> 0.85s: Initial ko_fall finishes hitting the ground cleanly
+    // 0.85s -> ~2.45s: Loser struggles with get_up up to 48% progress
+    // ~2.45s -> 4.00s: Interrupted at 48% and collapses back into ko_fall + dust burst
+    const tl = gsap.timeline();
+
+    // Ensure initial fall lands cleanly if not already mid-ko_fall
+    if (this._activeClipAction !== koFall) {
+      koFall.reset();
+      koFall.enabled = true;
+      koFall.setLoop(THREE.LoopOnce, 1);
+      koFall.clampWhenFinished = true;
+      koFall.setEffectiveTimeScale(1.15);
+      koFall.setEffectiveWeight(1);
+      koFall.play();
+      if (this._activeClipAction) {
+        this._activeClipAction.crossFadeTo(koFall, 0.08, true);
+      }
+      this._activeClipAction = koFall;
+      this._animController?.syncExternalPlay?.('ko_fall', true);
+    }
+
+    const getUpScale = 1.25;
+    const rawDuration = Math.max(1.0, getUp.getClip()?.duration || 1.5);
+    const getUpStartDelay = 0.85;
+    // Under 0.35x game slow-mo, effective speed is getUpScale * 0.35
+    const riseSpan = THREE.MathUtils.clamp((rawDuration * 0.48) / (getUpScale * 0.35), 1.0, 1.85);
+
+    tl.call(() => {
+      if (!this._cinematicLock) return;
+      getUp.reset();
+      getUp.enabled = true;
+      getUp.setLoop(THREE.LoopOnce, 1);
+      getUp.clampWhenFinished = true;
+      getUp.setEffectiveTimeScale(getUpScale);
+      getUp.setEffectiveWeight(1);
+      getUp.play();
+      getUp.crossFadeFrom(koFall, 0.14, true);
+
+      this._activeClipAction = getUp;
+      this._animController?.syncExternalPlay?.('get_up', true);
+    }, null, getUpStartDelay);
+
+    tl.call(() => {
+      if (!this._cinematicLock) return;
+      getUp.time = rawDuration * 0.48;
+
+      koFall.reset();
+      koFall.enabled = true;
+      koFall.setLoop(THREE.LoopOnce, 1);
+      koFall.clampWhenFinished = true;
+      koFall.setEffectiveTimeScale(1.15);
+      koFall.setEffectiveWeight(1);
+      koFall.play();
+      koFall.crossFadeFrom(getUp, 0.12, true);
+
+      this._activeClipAction = koFall;
+      this._animController?.syncExternalPlay?.('ko_fall', true);
+
+      const dustPos = this.root.position.clone().setY(0.15);
+      bus.emit('particle:burst', { position: dustPos, color: 0xb8a99a, count: 26, speed: 5.5 });
+      bus.emit('camera:shake_request', { amount: 0.55 });
+      bus.emit('sfx:play', { id: 'heavy_hit' });
+    }, null, getUpStartDelay + riseSpan);
+
+    this._recoveryTL = tl;
+  }
+
   _bindRigEvents() {
+    this._unsubs.push(bus.on(CONST.EVENTS.ROUND_START, () => this._clearCinematicState()));
+    this._unsubs.push(bus.on('round:reset', () => this._clearCinematicState()));
+    this._unsubs.push(bus.on('game:to_menu', () => this._clearCinematicState()));
+
+    this._unsubs.push(bus.on('match:round_cinematic', ({ winner, loser, matchOver } = {}) => {
+      const amWinner = (winner === 'player' && this.isPlayer) || (winner === 'enemy' && this.isEnemy);
+      const amLoser = (loser === 'player' && this.isPlayer) || (loser === 'enemy' && this.isEnemy);
+
+      if (amWinner && !this._isKO) {
+        this._cinematicLock = true;
+        this.playFBXClip('victory_pose', { fade: 0.14, timeScale: 1.0, lock: true, clamp: true });
+      } else if (amLoser) {
+        if (matchOver) {
+          this.playFailedRecovery();
+        } else {
+          this._cinematicLock = true;
+          this._isKO = true;
+          this.playFBXClip('ko_fall', { fade: 0.1, timeScale: 0.95, lock: true, clamp: true });
+        }
+      }
+    }));
+
     if (this.isPlayer) {
       this._unsubs.push(bus.on('armory:weapon_changed', ({ weaponId }) => {
         if (weaponId) this.equipWeapon(weaponId);
       }));
 
       this._unsubs.push(bus.on('player:blade_input', () => {
+        if (this._cinematicLock) return;
         const w = getEquippedWeapon();
-        this.playFBXClip('sword_combo', { timeScale: 1.55 * w.speedBonus, fade: 0.08, lock: true });
+        this.playFBXClip('sword_combo', { timeScale: 1.20 * w.speedBonus, fade: 0.08, lock: true });
       }));
 
       this._unsubs.push(bus.on('player:teleport_request', () => {
-        this.playFBXClip('sprint_dash', { timeScale: 1.8, fade: 0.06, lock: false });
+        if (this._cinematicLock) return;
+        const facing = this.root.rotation.y === 0 ? 1 : -1;
+        const sector = inputManager.get6SectorDirection?.(facing) || 'neutral';
+        const isBackEvade = sector === 'back' || sector === 'down_back';
+        this.playFBXClip(isBackEvade ? 'backflip' : 'sprint_dash', {
+          timeScale: isBackEvade ? 1.30 : 1.75,
+          fade: 0.06,
+          lock: isBackEvade
+        });
+        this.dashGhost();
+      }));
+
+      this._unsubs.push(bus.on('player:backflip', () => {
+        if (this._cinematicLock) return;
+        this.playFBXClip('backflip', { timeScale: 1.30, fade: 0.06, lock: true });
         this.dashGhost();
       }));
 
       this._unsubs.push(bus.on('animal:summon', () => {
+        if (this._cinematicLock) return;
         this.playFBXClip('magic_summon', { timeScale: 1.3, fade: 0.08, lock: true });
       }));
 
       this._unsubs.push(bus.on(CONST.EVENTS.FORM_EVOLVE, () => {
+        if (this._cinematicLock) return;
         this.playFBXClip('magic_summon', { timeScale: 1.15, fade: 0.08, lock: true });
       }));
 
       this._unsubs.push(bus.on('great:step', ({ blockId } = {}) => {
-        if (!blockId) return;
+        if (!blockId || this._cinematicLock) return;
         const id = String(blockId).toLowerCase();
         if (id.includes('rasgan') || id.includes('garuda') || id.includes('dive')) {
-          this.playFBXClip('dive_slam', { timeScale: 1.35, fade: 0.08, lock: true });
+          this.playFBXClip('dive_slam', { timeScale: 1.30, fade: 0.08, lock: true });
         } else if (id.includes('shadow') || id.includes('vyaghra') || id.includes('flash') || id.includes('pincer')) {
           this.playFBXClip('sprint_dash', { timeScale: 1.65, fade: 0.06, lock: true });
           this.dashGhost();
         } else if (id.includes('agni')) {
-          this.playFBXClip('magic_agni', { timeScale: 1.35, fade: 0.08, lock: true });
+          this.playFBXClip('magic_agni', { timeScale: 1.30, fade: 0.08, lock: true });
         } else if (id.includes('naag') || id.includes('simha')) {
-          this.playFBXClip('magic_summon', { timeScale: 1.35, fade: 0.08, lock: true });
+          this.playFBXClip('magic_summon', { timeScale: 1.30, fade: 0.08, lock: true });
         } else if (id.includes('jal') || id.includes('prithvi')) {
-          this.playFBXClip('magic_beam', { timeScale: 1.35, fade: 0.08, lock: true });
+          this.playFBXClip('magic_beam', { timeScale: 1.30, fade: 0.08, lock: true });
         } else if (id.includes('vayu') || id.includes('tejas') || id.includes('fusion')) {
-          this.playFBXClip('magic_area', { timeScale: 1.35, fade: 0.08, lock: true });
+          this.playFBXClip('magic_area', { timeScale: 1.30, fade: 0.08, lock: true });
         } else if (id.includes('blade') || id.includes('slash')) {
-          this.playFBXClip('sword_combo', { timeScale: 1.55, fade: 0.08, lock: true });
+          this.playFBXClip('sword_combo', { timeScale: 1.20, fade: 0.08, lock: true });
         }
       }));
 
       this._unsubs.push(bus.on('player:ko', () => {
+        this._isKO = true;
         bus.emit('hitstop:request', { duration: 0.4, scale: 0.22 });
         this.playFBXClip('ko_fall', { fade: 0.08, timeScale: 0.9, lock: true, clamp: true });
       }));
     } else {
       this._unsubs.push(bus.on('enemy:ko', ({ enemy } = {}) => {
         if (enemy?.rig === this) {
+          this._isKO = true;
           bus.emit('hitstop:request', { duration: 0.4, scale: 0.22 });
           this.playFBXClip('ko_fall', { fade: 0.08, timeScale: 0.9, lock: true, clamp: true });
         }
@@ -542,11 +758,18 @@ export class FighterRig {
     }
   }
 
+  _resolveClipName(clipName) {
+    if (this._fbxActions[clipName]) return clipName;
+    const fb = CLIP_FALLBACKS[clipName];
+    if (fb && this._fbxActions[fb]) return fb;
+    if (this._fbxActions.slash) return 'slash';
+    if (this._fbxActions.idle) return 'idle';
+    return null;
+  }
+
   playFBXClip(clipName, opts = {}) {
     if (!this.fbxReady || !this.fbxMixer) return false;
-    const resolved = this._fbxActions[clipName]
-      ? clipName
-      : (this._fbxActions.slash ? 'slash' : (this._fbxActions.idle ? 'idle' : null));
+    const resolved = this._resolveClipName(clipName);
     if (!resolved) return false;
 
     const action = this._fbxActions[resolved];
@@ -554,16 +777,18 @@ export class FighterRig {
     action.setLoop(isLoop ? THREE.LoopRepeat : THREE.LoopOnce, isLoop ? Infinity : 1);
     action.clampWhenFinished = !isLoop;
 
+    const prev = this._activeClipAction || this._animController?._activeFBXAction;
     action.reset();
     action.enabled = true;
     action.setEffectiveTimeScale(opts.timeScale ?? 1.0);
     action.setEffectiveWeight(1);
     action.play();
 
-    if (this._activeClipAction && this._activeClipAction !== action) {
-      this._activeClipAction.crossFadeTo(action, opts.fade ?? 0.1, true);
+    if (prev && prev !== action) {
+      prev.crossFadeTo(action, opts.fade ?? 0.09, true);
     }
     this._activeClipAction = action;
+    this._animController?.syncExternalPlay?.(resolved, opts.lock !== undefined ? opts.lock : !isLoop);
     return true;
   }
 
@@ -681,7 +906,6 @@ export class FighterRig {
       this._limbTrails.push(new LimbEnergyTrail(lOrb, this.elementHex, 10));
     }
 
-    // Equip Armory weapon directly on mixamorigRightHand / LeftHand with 1 / worldScale.y
     this.equipWeapon(this.isPlayer ? getEquippedWeapon().id : 'shadow_katana');
 
     if (rightFootBone) {
@@ -730,7 +954,11 @@ export class FighterRig {
     const cleanup = (obj) => {
       if (!obj) return;
       obj.parent?.remove(obj);
-      obj.traverse((o) => o.geometry?.dispose?.());
+      obj.traverse((o) => {
+        if (o.geometry && !_sharedFBXGeometries.has(o.geometry)) {
+          o.geometry.dispose?.();
+        }
+      });
     };
     cleanup(this.weaponGroup);
     cleanup(this.twinBladeGroup);
@@ -1063,7 +1291,6 @@ export class FighterRig {
     }
   }
 
-  // Translucent golden dash afterimage speed-ghost (opacity 0.28, moves 0.45m back, fades in 0.3s)
   dashGhost(colorHex = 0xffc84a) {
     const scene = this.root.parent;
     if (!scene) return;
@@ -1071,7 +1298,19 @@ export class FighterRig {
     const source = this.fbxReady && this.fbxRoot ? this.fbxRoot : this.root;
     const ghost = SkeletonUtils.clone(source);
 
-    // Sync world transform of root/modelGroup
+    const srcMap = new Map();
+    source.traverse((o) => {
+      if (o.name) srcMap.set(o.name, o);
+    });
+    ghost.traverse((o) => {
+      const match = o.name ? srcMap.get(o.name) : null;
+      if (match) {
+        o.position.copy(match.position);
+        o.quaternion.copy(match.quaternion);
+        o.scale.copy(match.scale);
+      }
+    });
+
     this.root.updateMatrixWorld(true);
     const wp = new THREE.Vector3();
     const wq = new THREE.Quaternion();
@@ -1169,7 +1408,7 @@ export class FighterRig {
 
     const accent = this.isPlayer ? (form.stage >= 3 ? 0xffd166 : this.elementHex) : this.accentHex;
     this.setElementColor(accent);
-    this.materials.silhouetteShader.uniforms.uEdgeStrength.value = form.stage >= 3 ? 3.2 : (form.stage >= 2 ? 3.0 : 1.55);
+    this.materials.silhouetteShader.uniforms.uEdgeStrength.value = form.stage >= 3 ? 3.2 : (form.stage >= 2 ? 3.0 : 2.4);
 
     const isUlt = form.stage >= 3;
     if (this.parts.cloakRoot) this.parts.cloakRoot.visible = this.isPlayer || isUlt;
@@ -1192,12 +1431,14 @@ export class FighterRig {
     this.parts.auraLight.color.copy(this.elementColor);
     this.materials.silhouetteShader.uniforms.uEdgeColor.value.copy(this.elementColor);
 
+    if (this._chakraEmbers?.material) {
+      this._chakraEmbers.material.color.copy(this.elementColor);
+    }
     for (const trail of this._limbTrails) trail.setColor(this.elementHex);
     return this;
   }
 
   flashHit(hex = 0xff2a4c) {
-    // Minimal crisp rim highlight on hit (no red body wash)
     this.materials.silhouetteShader.uniforms.uEdgeColor.value.setHex(hex);
     setTimeout(() => {
       const form = FORM_STATS[this.formId] || FORM_STATS.basic;
@@ -1232,7 +1473,23 @@ export class FighterRig {
       this.dashGhost();
     }
 
-    this.parts.auraLight.intensity = 1.05 + Math.sin(this._clock * 3.0) * 0.2 + wind * 0.04;
+    this.parts.auraLight.intensity = 1.15 + Math.sin(this._clock * 3.0) * 0.2 + wind * 0.04;
+
+    if (this._chakraEmbers) {
+      const attr = this._chakraEmbers.geometry.attributes.position;
+      const arr = attr.array;
+      for (let i = 0; i < this._chakraEmberData.length; i++) {
+        const p = this._chakraEmberData[i];
+        p.y += p.speed * safeDt;
+        p.ang += p.spin * safeDt;
+        if (p.y > 1.65) p.y = 0.06;
+        const spiralRad = p.rad * (1.0 - p.y * 0.22);
+        arr[i * 3] = Math.cos(p.ang) * spiralRad;
+        arr[i * 3 + 1] = p.y;
+        arr[i * 3 + 2] = Math.sin(p.ang) * spiralRad;
+      }
+      attr.needsUpdate = true;
+    }
 
     for (let i = 0; i < this.parts.cloakPanels.length; i++) {
       this._simulateCloth(this.parts.cloakPanels[i], safeDt, wind, velY);
@@ -1267,13 +1524,20 @@ export class FighterRig {
   }
 
   dispose() {
+    if (this._recoveryTL) {
+      this._recoveryTL.kill();
+      this._recoveryTL = null;
+    }
     for (const u of this._unsubs) u?.();
     this._unsubs.length = 0;
     this.fbxMixer?.stopAllAction?.();
     for (const trail of this._limbTrails) trail.dispose();
     this._limbTrails.length = 0;
+
     this.root.traverse((o) => {
-      if (o.geometry) o.geometry.dispose?.();
+      if (o.geometry && !_sharedFBXGeometries.has(o.geometry)) {
+        o.geometry.dispose?.();
+      }
       if (o.material) {
         const mats = Array.isArray(o.material) ? o.material : [o.material];
         for (const m of mats) m.dispose?.();

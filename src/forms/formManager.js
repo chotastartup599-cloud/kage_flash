@@ -1,6 +1,5 @@
-// KAGE FLASH — Form Manager (Round Carry-Over + New Match Reset)
-// Connects AwakeningSystem, Form Registry modules, Player Rig visuals,
-// Chakra shockwave explosion on evolve, and Melee/Finisher passive hooks.
+// KAGE FLASH — Form Manager (Silent Round Carry-Over + New Match Reset)
+// Uses reattachVisuals() / silent: true on ROUND_START so evolve cutscenes/SFX never replay!
 
 import { CONST } from '../core/constants.js';
 import { bus } from '../core/eventBus.js';
@@ -33,7 +32,7 @@ export class FormManager {
       this.playerRef?.setElement?.(this.elementColor);
     }));
 
-    // Carry-over evolved form & visuals into Rounds 2 & 3 automatically
+    // Silently carry over evolved form visuals into Rounds 2 & 3 (no cutscene banner/SFX replay!)
     this._unsubs.push(bus.on(CONST.EVENTS.ROUND_START, () => {
       const targetId = awakeningSystem.formId || this.currentFormId || 'basic';
       this.currentFormId = targetId;
@@ -42,7 +41,9 @@ export class FormManager {
 
       this._applyFormToPlayer(targetId);
       if (this.currentStage > 1) {
-        formDef?.onEnter?.(this._buildContext());
+        const ctx = this._buildContext();
+        if (formDef?.reattachVisuals) formDef.reattachVisuals(ctx);
+        else formDef?.onEnter?.(ctx, { silent: true });
       }
       touchControls.setFormEvolveVisible(awakeningSystem.canEvolve());
       bus.emit('great:availability', {
@@ -56,7 +57,6 @@ export class FormManager {
       if (awakeningSystem.formId === 'basic') this._forceForm('basic');
     }));
 
-    // Forward melee hits & finishers to active Form passive hooks (Stage 2 infusion / Stage 3 mirror clone)
     this._unsubs.push(bus.on('player:melee_hit', (info) => {
       if (!info || info.isMirror) return;
       const def = this.getActiveFormDef();
@@ -82,11 +82,10 @@ export class FormManager {
     if (!this.playerRef) return;
     const p = this.playerRef.position.clone().setY(1.1);
     const col = colorHex || this.elementColor || 0xffd166;
-    bus.emit('particle:burst', { position: p, color: col, count: 36, speed: 7.5 });
-    bus.emit('particle:burst', { position: p, color: 0xffffff, count: 20, speed: 5.5 });
-    bus.emit('slash:spawn', { position: p, facing: 1, tiltZ: 0, color: col, scale: 2.2, life: 0.36, spin: 6.5 });
-    bus.emit('slash:spawn', { position: p, facing: -1, tiltZ: 1.57, color: 0xffffff, scale: 1.9, life: 0.32, spin: -6.5 });
-    this.playerRef.rig?.spawnAfterimage?.(col);
+    bus.emit('particle:burst', { position: p, color: col, count: 32, speed: 7.0 });
+    bus.emit('slash:spawn', { position: p, facing: 1, tiltZ: 0, color: col, scale: 2.0, life: 0.34, spin: 6.5 });
+    bus.emit('slash:spawn', { position: p, facing: -1, tiltZ: 1.57, color: 0xffffff, scale: 1.75, life: 0.3, spin: -6.5 });
+    this.playerRef.rig?.dashGhost?.(col);
   }
 
   _onEvolve(d) {
@@ -108,9 +107,9 @@ export class FormManager {
 
     bus.emit('silhouette:pulse', { seconds: 4.5 });
     bus.emit('banner:show', {
-      title: formDef?.name || nextFormId.toUpperCase(),
-      sub: formDef?.title || `STAGE ${this.currentStage}`,
-      ms: 1700
+      title: `STAGE ${this.currentStage} — ${nextFormId.toUpperCase()}`,
+      sub: formDef?.title || 'FORM EVOLUTION',
+      ms: 1500
     });
   }
 
@@ -126,9 +125,8 @@ export class FormManager {
     this.currentStage = formDef?.stage || 1;
     this._applyFormToPlayer(formId);
     if (this.currentStage > 1) {
-      formDef?.onEnter?.(ctx);
+      formDef?.onEnter?.(ctx, { silent: true });
     } else {
-      // Clean any Stage 2/3 props when resetting to basic
       registry.get('forms', 'advanced')?.onExit?.(ctx);
       registry.get('forms', 'ultimate')?.onExit?.(ctx);
     }

@@ -1,5 +1,5 @@
-// KAGE FLASH — Title Screen + Mode Select + VS Loadout + Armory + Controls & Pro Tricks Modal + Fullscreen
-// Dark-gold Shadow Fight style UI with [ ? CONTROLS ] guide & [ ⛶ FULLSCREEN ] Chrome landscape lock.
+// KAGE FLASH — Title Screen + Infinite Survival Mode + Sovereign Boss + Armory + Controls Guide
+// Includes [ ♾ INFINITE SURVIVAL ] mode button, updated 2400 HP / Wheel / C1-C3 guide, and Fullscreen lock.
 
 import { CONST } from '../core/constants.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
@@ -44,7 +44,9 @@ export class TitleScreen {
 
         <div class="kf-menu">
           <button class="kf-btn primary" data-mode="1v1">1v1 DUEL</button>
+          <button class="kf-btn survival" data-mode="survival">♾ INFINITE SURVIVAL</button>
           <button class="kf-btn" data-mode="1v2">1v2 SURVIVAL</button>
+          <button class="kf-btn boss" data-mode="boss">👹 SOVEREIGN BOSS</button>
           <button class="kf-btn" data-mode="ladder">SHINOBI LADDER (6 STAGES)</button>
           <button class="kf-btn armory" data-mode="armory">⚔ ARMORY (WEAPONS)</button>
           <button class="kf-btn" data-mode="dojo">PRACTICE DOJO</button>
@@ -76,7 +78,7 @@ export class TitleScreen {
     this.controlsModal.innerHTML = `
       <div class="kf-armory-box kf-controls-box">
         <h2>CONTROLS & PRO TRICKS</h2>
-        <p class="kf-armory-sub">SHADOW FIGHT 2 DIRECTIONAL MATRIX + LAPTOP KEYMAP</p>
+        <p class="kf-armory-sub">SHADOW FIGHT 2 DIRECTIONAL MATRIX + CHAKRA WHEEL</p>
 
         <div class="kf-ctrl-grid">
           <div class="kf-ctrl-card">
@@ -86,39 +88,39 @@ export class TitleScreen {
               <li><b>W / ↑ / Space</b> : Jump | <b>S / ↓</b> : Crouch</li>
               <li><b>J</b> or <b>Left-Click</b> : ATK (Punch / Blade)</li>
               <li><b>K</b> or <b>Right-Click</b> : KICK (<b>Hold</b> = Block)</li>
-              <li><b>L / E</b> : Kunai / Yellow Flash (TP)</li>
-              <li><b>U / Q</b> : Cycle 5 Elements (ELM)</li>
-              <li><b>I / C</b> : Shadow Clone (SHD)</li>
-              <li><b>O / R / F</b> : GREAT Finisher | <b>G</b> : EVOLVE</li>
+              <li><b>L / E</b> : Kunai / Yellow Flash (<b>Back+TP</b> = Backflip)</li>
+              <li><b>U / Q</b> : <b>Tap</b> = Cast Element | <b>Hold</b> = Chakra Wheel</li>
+              <li><b>1 / 2 / 3</b> or <b>Tab</b> : Switch GREAT Preset (C1/C2/C3)</li>
+              <li><b>I / C</b> : Shadow Clone | <b>O / R</b> : GREAT | <b>G</b> : EVOLVE</li>
             </ul>
           </div>
 
           <div class="kf-ctrl-card">
-            <h4>🥋 8-MOVE DIRECTIONAL MATRIX</h4>
+            <h4>🥋 9-MOVE DIRECTIONAL MATRIX</h4>
             <ul>
               <li><b>Neutral + ATK</b> : 3-Hit Punch / Sword Combo</li>
               <li><b>Forward + ATK</b> : Lunging Thrust Dash</li>
               <li><b>Down + ATK</b> : Rising Uppercut Launcher</li>
-              <li><b>Up (Air) + ATK</b> : Air Downward Cleave</li>
-              <li><b>Neutral + KICK</b> : Fast Mid Roundhouse</li>
+              <li><b>Air + ATK</b> : Air Downward Cleave</li>
+              <li><b>Neutral + KICK</b> : 3-Hit Kick → Tornado Kick!</li>
               <li><b>Forward + KICK</b> : High Face Kick (Head Hit)</li>
-              <li><b>Up (Air) + KICK</b> : Flying Dragon Jump Kick</li>
+              <li><b>Air / Up + KICK</b> : Flying Dragon Jump Kick</li>
+              <li><b>Back + KICK</b> : 360° Spinning Hook Kick (In Place)</li>
               <li><b>Down + KICK</b> : Low Ankle Sweep (Knockdown!)</li>
             </ul>
           </div>
         </div>
 
         <div class="kf-ctrl-card full">
-          <h4>⚡ PRO SHINOBI TRICKS</h4>
+          <h4>⚡ ELEMENTAL WHEEL & PRO TRICKS</h4>
           <p>
-            <b>2x TP (Kunai Mark):</b> Tap <b>TP</b> to throw Hiraishin Kunai, tap <b>TP</b> again to <b>Yellow Flash</b> behind enemy!<br/>
-            <b>Hold K (Parry):</b> Hold <b>KICK</b> to block; tap right before impact for a <b>Perfect Parry (+15 Energy)</b>!<br/>
-            <b>2x SHD (Kawarimi):</b> Double-tap <b>SHD</b> to swap places with your Shadow Clone!<br/>
-            <b>Small Rasgan:</b> Even with <b>0 GREAT Charges</b>, press <b>GREAT</b> at <b>≥35 Energy</b> to launch a fast Mini Rasgan!
+            <b>Hold ELM (U/Q):</b> Slows time to <b>0.25x</b> & opens the 5-Element Yin-Yang Wheel. Select <b>1 node</b> to equip, or <b>2 nodes</b> for <b>15s 2-Element Fusion</b>!<br/>
+            <b>Tap ELM (U/Q):</b> Casts your Element's signature jutsu (or Fusion Blast) for <b>15 Energy</b>!<br/>
+            <b>Infinite Survival:</b> Defeat endless escalating waves (+35% HP heal per wave). From Wave 3+, watch out for Dark-Crimson Shadow Clones!
           </p>
         </div>
 
-        <button class="kf-btn primary small" data-close-controls>GOT IT — FIGHT!</button>
+        <button class="kf-btn primary small" data-close-controls>GOT IT</button>
       </div>
     `;
     parentEl.appendChild(this.controlsModal);
@@ -165,9 +167,7 @@ export class TitleScreen {
         background: rgba(8, 14, 20, 0.92); border: 1px solid #ffd166;
         border-radius: 14px; box-shadow: 0 0 36px rgba(255, 140, 66, 0.25);
       }
-      .kf-top-actions {
-        display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px;
-      }
+      .kf-top-actions { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
       .kf-pill-btn {
         font-family: inherit; font-size: 11px; font-weight: 800; letter-spacing: 1.2px;
         padding: 5px 10px; border-radius: 6px; cursor: pointer;
@@ -195,12 +195,18 @@ export class TitleScreen {
         transform: skewX(-8deg); transition: transform 0.08s, background 0.12s;
       }
       .kf-btn:hover { background: #1d2f38; transform: skewX(-8deg) scale(1.02); }
-      .kf-btn.primary {
-        color: #05070a; border: none; background: linear-gradient(90deg, #ffd166, #ff6b35);
+      .kf-btn.primary { color: #05070a; border: none; background: linear-gradient(90deg, #ffd166, #ff6b35); }
+      .kf-btn.survival {
+        border-color: #38f2b8; color: #b8ffea;
+        background: linear-gradient(90deg, rgba(10, 62, 54, 0.8), rgba(14, 42, 68, 0.85));
+        box-shadow: 0 0 14px rgba(56, 242, 184, 0.25);
       }
-      .kf-btn.armory {
-        border-color: #00e5ff; color: #90e0ef; background: rgba(0, 48, 64, 0.65);
+      .kf-btn.boss {
+        border-color: #ff2a4c; color: #ffd6de;
+        background: linear-gradient(90deg, rgba(114, 9, 183, 0.65), rgba(217, 4, 41, 0.72));
+        box-shadow: 0 0 14px rgba(255, 42, 76, 0.35);
       }
+      .kf-btn.armory { border-color: #00e5ff; color: #90e0ef; background: rgba(0, 48, 64, 0.65); }
       .kf-btn.small { font-size: 12px; padding: 9px 16px; margin-top: 10px; }
       .kf-ladder-picker { margin-top: 14px; }
       .kf-ladder-picker.kf-hidden { display: none; }
@@ -214,7 +220,7 @@ export class TitleScreen {
       .kf-stage-btn:hover { border-color: #ffd166; }
 
       .kf-armory-modal {
-        position: fixed; inset: 0; z-index: 85;
+        position: fixed; inset: 0; z-index: 95;
         display: flex; align-items: center; justify-content: center;
         background: rgba(3, 5, 10, 0.88); backdrop-filter: blur(6px);
         font-family: 'Rajdhani', sans-serif; color: #fff;
@@ -226,13 +232,9 @@ export class TitleScreen {
         text-align: center; box-shadow: 0 0 34px rgba(255, 209, 102, 0.28);
       }
       .kf-controls-box { width: min(760px, 95vw); }
-      .kf-armory-box h2 {
-        font-family: 'Cinzel', serif; color: #ffd166; margin: 0 0 4px; letter-spacing: 3px;
-      }
+      .kf-armory-box h2 { font-family: 'Cinzel', serif; color: #ffd166; margin: 0 0 4px; letter-spacing: 3px; }
       .kf-armory-sub { font-size: 11px; letter-spacing: 2px; color: #9ec5b5; margin: 0 0 14px; }
-      .kf-armory-grid {
-        display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px;
-      }
+      .kf-armory-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
       .kf-weapon-card {
         text-align: left; padding: 12px 14px; border-radius: 10px; cursor: pointer;
         background: rgba(18, 28, 38, 0.85); border: 1px solid rgba(255,255,255,0.18);
@@ -250,33 +252,19 @@ export class TitleScreen {
         padding: 3px 8px; border-radius: 4px; background: #1e2d3a; color: #9ec5b5;
       }
       .kf-weapon-card.equipped .kf-weapon-tag { background: #00e5ff; color: #04070a; }
-
-      .kf-ctrl-grid {
-        display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-        gap: 10px; text-align: left;
-      }
-      .kf-ctrl-card {
-        background: rgba(14, 22, 30, 0.88); border: 1px solid rgba(255, 209, 102, 0.3);
-        border-radius: 10px; padding: 12px 14px;
-      }
+      .kf-ctrl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; text-align: left; }
+      .kf-ctrl-card { background: rgba(14, 22, 30, 0.88); border: 1px solid rgba(255, 209, 102, 0.3); border-radius: 10px; padding: 12px 14px; }
       .kf-ctrl-card.full { margin-top: 10px; text-align: left; }
       .kf-ctrl-card h4 { margin: 0 0 8px; font-size: 13px; letter-spacing: 1.5px; color: #ffd166; }
       .kf-ctrl-card ul { margin: 0; padding-left: 16px; font-size: 12px; line-height: 1.6; color: #d6efe5; }
       .kf-ctrl-card p { margin: 0; font-size: 12px; line-height: 1.65; color: #d6efe5; }
       .kf-ctrl-card b { color: #ffe066; }
-
-      .kf-vs-wrap {
-        display: flex; align-items: center; justify-content: center; gap: 32px;
-        width: min(760px, 94vw); padding: 30px;
-      }
+      .kf-vs-wrap { display: flex; align-items: center; justify-content: center; gap: 32px; width: min(760px, 94vw); padding: 30px; }
       .kf-vs-side { flex: 1; text-align: center; }
       .kf-vs-side h2 { font-size: 26px; letter-spacing: 3px; margin: 0 0 6px; color: #00e5ff; }
       .kf-vs-side.right h2 { color: #ff3b5c; }
       .kf-vs-side p { font-size: 13px; color: #9ec5b5; letter-spacing: 2px; margin: 0; }
-      .kf-vs-mid {
-        font-family: 'Cinzel', serif; font-size: 44px; font-weight: 900; color: #ffd166;
-        text-shadow: 0 0 18px #ff6b35;
-      }
+      .kf-vs-mid { font-family: 'Cinzel', serif; font-size: 44px; font-weight: 900; color: #ffd166; text-shadow: 0 0 18px #ff6b35; }
     `;
     document.head.appendChild(style);
   }
@@ -314,6 +302,7 @@ export class TitleScreen {
 
   closeControls() {
     this.controlsModal?.classList.add('kf-hidden');
+    bus.emit('ui:close_controls');
   }
 
   _bind() {
@@ -338,6 +327,20 @@ export class TitleScreen {
         setTimeout(() => {
           this.hideVs();
           bus.emit('game:start_match', { mode });
+        }, COMBAT_BALANCE.MATCH.VS_SCREEN_TIME * 1000);
+      } else if (mode === 'survival') {
+        this.showVsScreen('INFINITE SURVIVAL', 'ENDLESS WAVES');
+        this.hide();
+        setTimeout(() => {
+          this.hideVs();
+          bus.emit('game:start_survival');
+        }, COMBAT_BALANCE.MATCH.VS_SCREEN_TIME * 1000);
+      } else if (mode === 'boss') {
+        this.showVsScreen('BOSS MODE', 'SOVEREIGN BOSS');
+        this.hide();
+        setTimeout(() => {
+          this.hideVs();
+          bus.emit('game:start_boss');
         }, COMBAT_BALANCE.MATCH.VS_SCREEN_TIME * 1000);
       } else if (mode === 'ladder') {
         this._showLadderPicker();

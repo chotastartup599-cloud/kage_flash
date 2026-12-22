@@ -1,6 +1,6 @@
-// KAGE FLASH — Procedural WebAudio Combat SFX + Anime Voice Callouts
-// Synthesizes katana steel clashes, sub-bass punch/kick thuds, electric thunder cracks,
-// chakra hum + bass boom for Rasgan, beast roars/hisses, and speechSynthesis voice callouts.
+// KAGE FLASH — Procedural WebAudio SFX + Priority Anime Voice Callouts
+// High-priority finisher callouts ("GREAT RASGAN!", "ULTIMATE SOVEREIGN FORM!")
+// are NEVER interrupted mid-sentence by lower-priority "YELLOW FLASH!" cues.
 
 import { bus } from '../core/eventBus.js';
 import { CONST } from '../core/constants.js';
@@ -15,8 +15,11 @@ export class SoundManager {
     this.muted = false;
     this.voiceEnabled = true;
     this.lastPlay = new Map();
-    this._lastVoiceTime = 0;
     this._selectedVoice = null;
+
+    // Priority voice queue state
+    this._activeVoicePriority = 0;
+    this._activeVoiceUntil = 0;
   }
 
   init() {
@@ -34,8 +37,15 @@ export class SoundManager {
     bus.on('sfx:play', (d) => this.play(d?.id || 'hit'));
     bus.on('sfx', (d) => this.play(d?.id || 'hit'));
     bus.on('sfx:mute', ({ muted } = {}) => this.setMuted(!!muted));
-    bus.on('sfx:callout', ({ phrase, pitch, rate } = {}) => {
-      if (phrase) this.speakCallout(phrase, pitch, rate);
+    bus.on('sfx:callout', ({ phrase, pitch, rate, priority } = {}) => {
+      if (phrase) this.speakCallout(phrase, pitch, rate, priority ?? 2);
+    });
+
+    bus.on('game:paused', ({ paused } = {}) => {
+      try {
+        if (paused) window.speechSynthesis?.pause?.();
+        else window.speechSynthesis?.resume?.();
+      } catch (_) {}
     });
 
     bus.on(CONST.EVENTS.STATE_CHANGE, ({ state }) => {
@@ -43,16 +53,18 @@ export class SoundManager {
       else this._stopDrone();
     });
 
-    // Automatic Dramatic Anime Voice Callouts + Banner Sync
+    // Priority 1 (Low): "YELLOW FLASH!" — never interrupts active Priority 2/3 finishers!
     bus.on(CONST.EVENTS.TELEPORT_FLASH, () => {
-      this.speakCallout('YELLOW FLASH!', 0.76, 1.15);
+      this.speakCallout('YELLOW FLASH!', 0.76, 1.15, 1);
     });
 
+    // Priority 3 (High) for Great Rasgan, Priority 2 for Small Rasgan
     bus.on('special:rasgan_cast', (d) => {
-      const phrase = d?.mini ? 'RASGAN!' : 'GREAT RASGAN!';
-      this.speakCallout(phrase, 0.68, 1.04);
+      const isSmall = !!(d?.mini || d?.isSmall);
+      this.speakCallout(isSmall ? 'RASGAN!' : 'GREAT RASGAN!', 0.68, 1.04, isSmall ? 2 : 3);
     });
 
+    // Priority 2 (Medium): Animal Summons
     bus.on('animal:summon', ({ id } = {}) => {
       const map = {
         naag:    { phrase: 'SUMMON: NAAG!', sfx: 'naag_hiss', banner: 'SUMMON: NAAG!', sub: 'VIPER BIND' },
@@ -63,16 +75,17 @@ export class SoundManager {
       const entry = map[String(id || '').toLowerCase()];
       if (entry) {
         this.play(entry.sfx);
-        this.speakCallout(entry.phrase, 0.66, 1.05);
+        this.speakCallout(entry.phrase, 0.66, 1.05, 2);
         bus.emit('banner:show', { title: entry.banner, sub: entry.sub, ms: 950 });
       }
     });
 
+    // Priority 3 (High): Form Evolutions
     bus.on(CONST.EVENTS.FORM_EVOLVE, (d) => {
       if (d?.stage >= 3) {
-        this.speakCallout('ULTIMATE SOVEREIGN FORM!', 0.64, 0.96);
+        this.speakCallout('ULTIMATE SOVEREIGN FORM!', 0.64, 0.96, 3);
       } else {
-        this.speakCallout('AWAKENING — STAGE TWO!', 0.70, 1.02);
+        this.speakCallout('AWAKENING — STAGE TWO!', 0.70, 1.02, 3);
       }
     });
   }
@@ -93,6 +106,8 @@ export class SoundManager {
     this.muted = !!v;
     if (this.muted) {
       this._stopDrone();
+      this._activeVoicePriority = 0;
+      this._activeVoiceUntil = 0;
       try {
         window.speechSynthesis?.cancel?.();
       } catch (_) {}
@@ -102,21 +117,46 @@ export class SoundManager {
     }
   }
 
-  speakCallout(phrase, pitch = 0.70, rate = 1.06) {
+  // priority: 1 = low (teleport), 2 = medium (summon/mini rasgan), 3 = high (great rasgan / form evolve)
+  speakCallout(phrase, pitch = 0.70, rate = 1.06, priority = 2) {
     if (this.muted || !this.voiceEnabled || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const now = performance.now();
-    if (now - this._lastVoiceTime < 650) return;
-    this._lastVoiceTime = now;
+
+    // Never interrupt an active higher-priority voice line mid-sentence!
+    if (now < this._activeVoiceUntil && priority < this._activeVoicePriority) {
+      return;
+    }
+    // Same-priority debounce (avoid rapid repeat spam)
+    if (now < this._activeVoiceUntil - 350 && priority === this._activeVoicePriority && priority < 3) {
+      return;
+    }
 
     try {
       this._pickVoice();
       const synth = window.speechSynthesis;
       synth.cancel();
+
       const utter = new SpeechSynthesisUtterance(phrase);
       if (this._selectedVoice) utter.voice = this._selectedVoice;
       utter.pitch = Math.max(0.4, Math.min(1.6, pitch));
       utter.rate = Math.max(0.7, Math.min(1.6, rate));
       utter.volume = 0.88;
+
+      const estMs = priority >= 3 ? 2100 : (priority === 2 ? 1350 : 900);
+      this._activeVoicePriority = priority;
+      this._activeVoiceUntil = now + estMs;
+
+      utter.onend = () => {
+        if (performance.now() >= this._activeVoiceUntil - estMs) {
+          this._activeVoicePriority = 0;
+          this._activeVoiceUntil = 0;
+        }
+      };
+      utter.onerror = () => {
+        this._activeVoicePriority = 0;
+        this._activeVoiceUntil = 0;
+      };
+
       synth.speak(utter);
     } catch (_) {}
   }
@@ -191,174 +231,133 @@ export class SoundManager {
 
     switch (id) {
       case 'hit':
-        // Crisp sub-bass punch thud + mid snap
         this.tone(165, 0.11, 'triangle', 0.24, 0.30);
         this.tone(95, 0.13, 'sine', 0.22, 0.40);
         this.noise(0.06, 0.16, 1100, 'bandpass', 1.4);
         break;
-
       case 'heavy_hit':
-        // Heavy kick / slam impact thud + air crunch
         this.tone(145, 0.18, 'sawtooth', 0.24, 0.25);
         this.tone(85, 0.22, 'sine', 0.30, 0.32);
         this.noise(0.11, 0.22, 1600, 'lowpass', 1.2, 320);
         break;
-
       case 'player_hit':
       case 'player_damage':
         this.tone(115, 0.19, 'sawtooth', 0.24, 0.42);
         this.noise(0.13, 0.18, 720, 'lowpass');
         break;
-
       case 'blade_slash':
-        // Metallic katana whoosh + subtle steel ring
         this.noise(0.14, 0.20, 3200, 'bandpass', 2.4, 650);
         this.tone(1280, 0.12, 'triangle', 0.10, 0.45);
         this.tone(2420, 0.10, 'sine', 0.06, 0.72);
         break;
-
       case 'blade_heavy':
-        // Heavy katana arc + steel resonance
         this.noise(0.18, 0.24, 3600, 'bandpass', 2.2, 480);
         this.tone(1480, 0.22, 'triangle', 0.14, 0.42);
         this.tone(2880, 0.18, 'sine', 0.09, 0.65);
         this.tone(110, 0.16, 'sine', 0.20, 0.38);
         break;
-
       case 'parry':
-        // Sharp metal steel-on-steel clash ring
         this.tone(1680, 0.22, 'triangle', 0.20, 0.92);
         this.tone(2540, 0.26, 'sine', 0.15, 0.96);
         this.tone(3620, 0.18, 'sine', 0.10, 0.95);
         this.noise(0.06, 0.18, 3400, 'highpass');
         break;
-
       case 'kunai_throw':
         this.noise(0.08, 0.12, 3400, 'bandpass', 3.0, 1400);
         this.tone(1350, 0.07, 'sine', 0.09, 0.48);
         break;
-
       case 'yellow_flash':
       case 'teleport':
-        // Electric speed zip + high-voltage crack
         this.tone(620, 0.14, 'sawtooth', 0.14, 3.2);
         this.tone(2400, 0.16, 'sine', 0.14, 0.22);
         this.noise(0.11, 0.18, 3600, 'bandpass', 2.0, 900);
         break;
-
       case 'shadow_step':
       case 'air_dash':
         this.noise(0.12, 0.14, 1800, 'bandpass', 1.8, 550);
         this.tone(480, 0.11, 'triangle', 0.12, 1.9);
         break;
-
       case 'clone_spawn':
       case 'kawarimi':
-        // Smoke poof + chakra pop
         this.noise(0.20, 0.20, 900, 'lowpass', 1.0, 240);
         this.tone(260, 0.18, 'triangle', 0.16, 0.45);
         break;
-
       case 'form_evolve':
       case 'ultimate_awaken':
-        // Deep chakra surge + shimmering harmonic burst
         this.tone(130, 0.55, 'sawtooth', 0.20, 2.8);
         this.tone(260, 0.50, 'triangle', 0.16, 2.2);
         this.tone(520, 0.45, 'sine', 0.12, 1.8, 0.08);
         this.noise(0.40, 0.22, 2400, 'bandpass', 1.2, 420);
         break;
-
       case 'great_combo_start':
         this.tone(175, 0.36, 'sawtooth', 0.18, 1.9);
         this.noise(0.22, 0.16, 1600, 'bandpass', 1.5);
         break;
-
       case 'rasgan_charge':
-        // High-frequency swirling chakra hum
         this.tone(260, 0.45, 'sine', 0.16, 2.6);
         this.tone(266, 0.45, 'triangle', 0.12, 2.7);
         this.noise(0.40, 0.12, 2800, 'bandpass', 3.5, 4200);
         break;
-
       case 'great_rasgan_impact':
-        // Massive bass explosion boom + swirling high-freq release
         this.tone(135, 0.65, 'sine', 0.34, 0.22);
         this.tone(190, 0.45, 'sawtooth', 0.20, 0.28);
         this.noise(0.60, 0.30, 2000, 'lowpass', 1.2, 180);
         this.tone(820, 0.32, 'triangle', 0.12, 0.4);
         break;
-
       case 'tejas_thunder':
-        // Sharp lightning crack + deep thunder rumble
         this.noise(0.08, 0.26, 3600, 'highpass', 1.0);
         this.noise(0.48, 0.26, 900, 'lowpass', 1.0, 140, 0.05);
         this.tone(160, 0.36, 'sawtooth', 0.22, 0.25);
         break;
-
       case 'naag_hiss':
-        // Venomous serpent hiss
         this.noise(0.38, 0.22, 3800, 'bandpass', 3.2, 2200);
         this.tone(190, 0.22, 'triangle', 0.10, 0.6);
         break;
-
       case 'garuda_dive':
-        // Piercing eagle screech + wing wind rush
         this.tone(1850, 0.24, 'sawtooth', 0.14, 0.58);
         this.tone(1920, 0.22, 'triangle', 0.10, 0.62);
         this.noise(0.28, 0.18, 2200, 'bandpass', 1.6, 480);
         break;
-
       case 'vyaghra_rush':
-        // Tiger growl + 3 rapid claw zips
         this.tone(135, 0.30, 'sawtooth', 0.18, 0.55);
         this.noise(0.10, 0.18, 3200, 'bandpass', 2.4, 900, 0.0);
         this.noise(0.10, 0.18, 3400, 'bandpass', 2.4, 900, 0.10);
         this.noise(0.12, 0.20, 3600, 'bandpass', 2.4, 800, 0.20);
         break;
-
       case 'agni_mouth_fire':
       case 'simha_roar':
-        // Deep beast roar / flame blast
         this.tone(118, 0.44, 'sawtooth', 0.22, 0.48);
         this.tone(124, 0.44, 'triangle', 0.16, 0.52);
         this.noise(0.46, 0.26, 750, 'lowpass', 1.3, 240);
         break;
-
       case 'jal_beam':
       case 'vayu_vortex':
         this.noise(0.36, 0.22, 2200, 'bandpass', 2.5, 620);
         this.tone(480, 0.28, 'sine', 0.14, 1.4);
         break;
-
       case 'prithvi_clap':
       case 'stone_clap':
         this.tone(82, 0.40, 'sawtooth', 0.28, 0.32);
         this.noise(0.30, 0.24, 520, 'lowpass', 1.0, 120);
         break;
-
       case 'ui_click':
       case 'ui_confirm':
         this.tone(720, 0.05, 'square', 0.08, 1.2);
         break;
-
       case 'qte_perfect':
         this.tone(1320, 0.18, 'triangle', 0.16, 1.5);
         this.tone(1980, 0.20, 'sine', 0.12, 1.2, 0.04);
         break;
-
       case 'round_start':
         this.tone(330, 0.22, 'square', 0.12, 1.4);
         break;
-
       case 'round_win':
         this.tone(523, 0.15, 'triangle', 0.16, 1.1);
         this.tone(784, 0.26, 'triangle', 0.16, 1.1, 0.12);
         break;
-
       case 'round_lose':
         this.tone(220, 0.32, 'sawtooth', 0.16, 0.58);
         break;
-
       default:
         this.tone(320, 0.08, 'triangle', 0.1, 0.7);
     }

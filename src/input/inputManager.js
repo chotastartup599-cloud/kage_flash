@@ -1,11 +1,12 @@
-// KAGE FLASH — Unified Input Manager (e.code Keyboard, Mouse & Joystick Jump/Crouch)
-// Keyboard bindings strictly use e.code + 150ms input buffering + canvas-only LMB/RMB.
-// Pushing virtual joystick UP (ny > 0.42) triggers Jump; DOWN (ny < -0.42) triggers Crouch/Sweep.
+// KAGE FLASH — 6-Phase Precision Input Manager (e.code + 60° Joystick Sectors + 150ms Buffer)
+// Sectors: forward, up_forward, up, back, down_back, down, neutral (deadzone 0.15).
+// Supports Escape/KeyP pause, Space/W/Up jump, canvas-only LMB/RMB, and joystick UP jump trigger.
 
 import { CONST } from '../core/constants.js';
 
 const INPUT_BUFFER_MS = 150;
 const DOUBLE_TAP_MS = 280;
+const DEADZONE = 0.15;
 
 const CODE_KEY_MAP = {
   // Movement
@@ -23,7 +24,7 @@ const CODE_KEY_MAP = {
   KeyJ: CONST.ACTIONS.PUNCH,
   KeyK: CONST.ACTIONS.KICK,
 
-  // Powers & Specials
+  // Powers & System
   KeyL: CONST.ACTIONS.TELEPORT,
   KeyE: CONST.ACTIONS.TELEPORT,
   KeyU: CONST.ACTIONS.ELEMENT,
@@ -34,6 +35,8 @@ const CODE_KEY_MAP = {
   KeyR: CONST.ACTIONS.GREAT,
   KeyF: CONST.ACTIONS.GREAT,
   KeyG: 'evolve',
+  Escape: 'pause',
+  KeyP: 'pause',
   Tab: CONST.ACTIONS.SWITCH_TARGET || 'switch_target'
 };
 
@@ -208,7 +211,7 @@ export class InputManager {
         this._joyUpHeld = true;
         this._triggerPress(CONST.ACTIONS.MOVE_UP);
       }
-    } else if (ny < 0.32 && this._joyUpHeld) {
+    } else if (ny < 0.30 && this._joyUpHeld) {
       this._joyUpHeld = false;
       this._triggerRelease(CONST.ACTIONS.MOVE_UP);
     }
@@ -218,7 +221,7 @@ export class InputManager {
         this._joyDownHeld = true;
         this._triggerPress(CONST.ACTIONS.MOVE_DOWN);
       }
-    } else if (ny > -0.32 && this._joyDownHeld) {
+    } else if (ny > -0.30 && this._joyDownHeld) {
       this._joyDownHeld = false;
       this._triggerRelease(CONST.ACTIONS.MOVE_DOWN);
     }
@@ -286,6 +289,7 @@ export class InputManager {
     y += this.moveTouch.y;
 
     const len = Math.hypot(x, y);
+    if (len < DEADZONE) return { x: 0, y: 0 };
     if (len > 1) {
       x /= len;
       y /= len;
@@ -293,13 +297,29 @@ export class InputManager {
     return { x, y };
   }
 
-  getDirectionalInput(facing = 1, grounded = true) {
+  // 6 crisp 60° directional sectors relative to character facing (+1 / -1)
+  get6SectorDirection(facing = 1) {
     const mv = this.getMoveVector();
-    if (mv.y < -0.42) return 'down';
-    if (mv.y > 0.42 || !grounded) return 'up';
-    if (mv.x * facing > 0.35) return 'forward';
-    if (mv.x * facing < -0.35) return 'back';
-    return 'neutral';
+    const mag = Math.hypot(mv.x, mv.y);
+    if (mag <= DEADZONE) return 'neutral';
+
+    const relX = mv.x * (facing >= 0 ? 1 : -1);
+    const deg = (Math.atan2(mv.y, relX) * 180) / Math.PI;
+
+    if (deg >= -25 && deg < 25) return 'forward';
+    if (deg >= 25 && deg < 68) return 'up_forward';
+    if (deg >= 68 && deg <= 125) return 'up';
+    if (deg > 125 || deg < -150) return 'back';
+    if (deg >= -150 && deg < -105) return 'down_back';
+    return 'down'; // [-105, -25)
+  }
+
+  getDirectionalInput(facing = 1, grounded = true) {
+    const sector = this.get6SectorDirection(facing);
+    if (!grounded && sector !== 'down' && sector !== 'down_back') return 'up';
+    if (sector === 'up_forward') return 'up';
+    if (sector === 'down_back') return 'back';
+    return sector;
   }
 
   getAxisX() {

@@ -1,8 +1,9 @@
-// KAGE FLASH — 8-Move Directional Matrix + SF2 Ink-Slash Pool + Weapon Clash + Knockdown
-// Resolves ATK (3-Hit Punch/Sword, Lunging Thrust, Rising Uppercut, Air Downward Cleave)
-// and KICK (Mid Roundhouse, High Face Kick @ Y=1.65, Flying Dragon Jump Kick, Low Ankle Sweep @ Y=0.25).
-// Features pooled gold/black ink-slash + white shock-ring at exact HIT_Y, 0.12s Weapon Clash,
-// and GSAP bounce knockdown on Low Sweep / Heavy Finishers.
+// KAGE FLASH — Weighty 28-Clip Directional Martial-Arts Combos + Rapid-Hit Dizzy Stagger
+// Pacing: punch/sword_combo/uppercut = 1.20x (impact 0.22s), kicks = 1.25x (impact 0.24s).
+// Directional accuracy: ONLY Forward + ATK, Forward + KICK, and Flying Kick lunge forward;
+// Back + KICK (spin_kick) and Neutral combos stay planted in strike range.
+// Neutral + KICK 3rd hit triggers tornado_kick; 4+ rapid hits trigger hit_combo dizzy stagger;
+// knockdown() resets target.aiState = 'recover' & target.aiTimer = 0.25 and plays get_up on stand.
 
 import * as THREE from 'three';
 import { gsap } from 'gsap';
@@ -12,6 +13,7 @@ import { bus } from '../core/eventBus.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
 import { inputManager } from '../input/inputManager.js';
 import { getEquippedWeapon } from '../characters/fighterRig.js';
+import bladeCombos from './bladeCombos.js';
 
 export const HIT_Y = {
   head: 1.65,
@@ -23,16 +25,20 @@ const MOVE_MATRIX = {
   ATK: {
     neutral: '3-Hit Slash',
     forward: 'Lunging Thrust',
-    down: 'Rising Uppercut',
+    up_forward: 'Air Cleave',
     up: 'Air Cleave',
+    down: 'Rising Uppercut',
+    down_back: 'Rising Uppercut',
     back: '3-Hit Slash'
   },
   KICK: {
-    neutral: 'Mid Roundhouse',
+    neutral: '3-Hit Tornado Kick',
     forward: 'High Face Kick',
+    up_forward: 'Flying Jump Kick',
     up: 'Flying Jump Kick',
     down: 'Low Ankle Sweep',
-    back: 'Mid Roundhouse'
+    down_back: '360 Spinning Hook Kick',
+    back: '360 Spinning Hook Kick'
   }
 };
 
@@ -62,7 +68,6 @@ function createCombatFX(scene) {
       color: 0xffffff,
       transparent: true,
       opacity: 0,
-      blending: THREE.AdditiveBlending,
       depthWrite: false
     });
     const ring = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.028, 6, 32), ringMat);
@@ -82,7 +87,7 @@ function createCombatFX(scene) {
 
     fx.goldMat.opacity = 0.95;
     fx.inkMat.opacity = 0.92;
-    fx.ringMat.opacity = 0.95;
+    fx.ringMat.opacity = 0.88;
     fx.slashGroup.scale.set(0.15 * scale, 0.15 * scale, 1);
     fx.ring.scale.setScalar(0.12 * scale);
 
@@ -112,7 +117,9 @@ export function knockdown(target, direction = 1) {
   if (model) gsap.killTweensOf(model.rotation);
   if (target) {
     target.knockedDown = true;
-    target.hitStun = Math.max(target.hitStun || 0, 0.85);
+    target.hitStun = Math.max(target.hitStun || 0, 0.95);
+    target.aiState = 'recover';
+    target.aiTimer = 0.25;
   }
 
   const boundX = (CONST.ARENA?.BOUNDARY_X ?? 9.0) - 0.6;
@@ -120,22 +127,33 @@ export function knockdown(target, direction = 1) {
 
   const tl = gsap.timeline({
     onComplete: () => {
-      if (target) target.knockedDown = false;
+      if (target) {
+        target.knockedDown = false;
+        target.aiState = 'recover';
+        target.aiTimer = Math.max(target.aiTimer || 0, 0.25);
+      }
     }
   });
 
-  // Fly back + up, rotate onto back at y: 0.36 with bounce, hold 0.35s, recover cleanly
-  tl.to(root.position, { x: endX, y: 0.8, duration: 0.18, ease: 'power3.out' }, 0);
-  tl.to(root.position, { y: 0.36, duration: 0.12, ease: 'power2.in' }, 0.18);
-  tl.to(root.position, { y: 0.43, duration: 0.05 }, 0.30);
-  tl.to(root.position, { y: 0.36, duration: 0.05 }, 0.35);
+  // 2.5D X-axis back-fall with bounce and smooth recovery
+  tl.to(root.position, { x: endX, y: 0.72, duration: 0.18, ease: 'power3.out' }, 0);
+  tl.to(root.position, { y: 0.30, duration: 0.12, ease: 'power2.in' }, 0.18);
+  tl.to(root.position, { y: 0.38, duration: 0.05 }, 0.30);
+  tl.to(root.position, { y: 0.30, duration: 0.05 }, 0.35);
 
   if (model) {
-    tl.to(model.rotation, { x: -Math.PI * 0.48, duration: 0.12 }, 0.18);
-    tl.to(model.rotation, { x: 0, duration: 0.18, ease: 'back.out(1.4)' }, 0.72);
+    tl.to(model.rotation, { x: -Math.PI * 0.42, duration: 0.12 }, 0.18);
+    tl.call(() => {
+      if (target && target.alive !== false && target.hp > 0 && !target.rig?._cinematicLock) {
+        target.aiState = 'recover';
+        target.aiTimer = Math.max(target.aiTimer || 0, 0.25);
+        target.rig?.playFBXClip?.('get_up', { timeScale: 1.35, fade: 0.08, lock: true });
+      }
+    }, null, 0.54);
+    tl.to(model.rotation, { x: 0, duration: 0.20, ease: 'back.out(1.4)' }, 0.70);
   } else {
     tl.to(root.rotation, { z: direction * Math.PI * 0.5, duration: 0.12 }, 0.18);
-    tl.to(root.rotation, { z: 0, duration: 0.18, ease: 'back.out(1.4)' }, 0.72);
+    tl.to(root.rotation, { z: 0, duration: 0.20, ease: 'back.out(1.4)' }, 0.70);
   }
 
   tl.to(root.position, { y: 0, duration: 0.14, ease: 'power2.out' }, 0.72);
@@ -149,15 +167,18 @@ export default {
   order: 10,
 
   _step: 0,
+  _kickStep: 0,
   _resetTimer: 0,
+  _kickResetTimer: 0,
   _parryWindow: 0,
   _blocking: false,
-  _lungeTl: null,
+  _lunge: null,
   _pendingStrike: null,
   _playerRef: null,
   _combatFX: null,
   _lastPlayerAtkTime: -99,
   _lastEnemyAtkTime: -99,
+  _comboHitsByTarget: new Map(),
 
   init(ctx) {
     this._playerRef = ctx?.player || null;
@@ -182,22 +203,20 @@ export default {
 
   resolveMove(input) {
     const attack = input.attack?.toUpperCase();
-    const direction = input.direction?.toLowerCase() ?? 'neutral';
+    const sector = input.direction?.toLowerCase() ?? 'neutral';
     if (!['ATK', 'KICK'].includes(attack)) return null;
-    const name = MOVE_MATRIX[attack]?.[direction];
-    if (!name) return null;
+    const name = MOVE_MATRIX[attack]?.[sector] || MOVE_MATRIX[attack].neutral;
     return {
       name,
       attack,
-      direction,
+      direction: sector,
       facing: input.facing ?? 1,
-      airborne: direction === 'up'
+      airborne: !input.grounded || sector === 'up' || sector === 'up_forward'
     };
   },
 
   cancelPending() {
-    this._lungeTl?.kill();
-    this._lungeTl = null;
+    this._lunge = null;
     this._pendingStrike = null;
     if (this._playerRef) this._playerRef.externalAnim = false;
   },
@@ -205,31 +224,39 @@ export default {
   reset() {
     this.cancelPending();
     this._step = 0;
+    this._kickStep = 0;
     this._resetTimer = 0;
+    this._kickResetTimer = 0;
     this._parryWindow = 0;
     this._blocking = false;
     this._lastPlayerAtkTime = -99;
     this._lastEnemyAtkTime = -99;
+    this._comboHitsByTarget.clear();
   },
 
-  _computeLungeX(player, target, facing, maxStep = 1.25, desiredGap = 1.15) {
+  _computeLungeDelta(player, target, facing, maxStep = 0, desiredGap = 1.15) {
+    if (!maxStep || maxStep <= 0) return 0;
     const boundX = CONST.ARENA?.BOUNDARY_X ?? 9.0;
     if (!target || target.alive === false) {
-      return THREE.MathUtils.clamp(player.position.x + facing * (maxStep * 0.5), -boundX, boundX);
+      const dest = THREE.MathUtils.clamp(player.position.x + facing * (maxStep * 0.55), -boundX, boundX);
+      return dest - player.position.x;
     }
     const dx = target.position.x - player.position.x;
     const dist = Math.abs(dx);
-    if (dist > 3.1) {
-      return THREE.MathUtils.clamp(player.position.x + facing * 0.6, -boundX, boundX);
+    if (dist > 3.4) {
+      const dest = THREE.MathUtils.clamp(player.position.x + facing * 0.70, -boundX, boundX);
+      return dest - player.position.x;
     }
     const dir = Math.sign(dx) || facing;
-    if (dist <= desiredGap) return player.position.x;
+    if (dist <= desiredGap) return 0;
     const step = Math.min(maxStep, dist - desiredGap);
-    return THREE.MathUtils.clamp(player.position.x + dir * step, -boundX, boundX);
+    const dest = THREE.MathUtils.clamp(player.position.x + dir * step, -boundX, boundX);
+    return dest - player.position.x;
   },
 
   handleInput(ctx, d) {
     if (!ctx?.player || !stateMachine.is(STATES.PLAYING, STATES.DOJO)) return;
+    if (ctx.player.rig?._cinematicLock) return;
     if (ctx.scene && !this._combatFX) this._combatFX = createCombatFX(ctx.scene);
 
     const player = ctx.player;
@@ -238,49 +265,105 @@ export default {
     const facing = d?.facing || player.facing || 1;
     const weapon = getEquippedWeapon();
 
-    const isAtkButton = d.step !== undefined || d.dirY !== undefined || ['punch', 'slash', 'uppercut'].includes(d.type);
-    const direction = inputManager.getDirectionalInput(facing, player.grounded);
-    const resolved = this.resolveMove({ attack: isAtkButton ? 'ATK' : 'KICK', direction, facing });
+    const isAtkButton = d.button === 'ATK' || d.step !== undefined || ['punch', 'slash', 'uppercut', 'air_cleave'].includes(d.type);
+    const sector = d.sector || inputManager.get6SectorDirection(facing);
+    const airborne = !player.isGrounded;
 
     let move;
-    if (resolved?.attack === 'ATK') {
-      if (resolved.direction === 'forward') {
-        // Lunging Thrust: sprint_dash + slash
-        player.rig?.playFBXClip?.('sprint_dash', { timeScale: 1.9, fade: 0.05, lock: false });
-        move = { id: 'lunging_thrust', anim: 'slash', timeScale: 1.65, impactDelay: 0.15, lungeMax: 1.85, dmg: 38, range: 2.85, knockbackDist: 1.6, heavy: true, hitY: HIT_Y.chest, tilt: 0.15 };
-      } else if (resolved.direction === 'down') {
-        // Rising Uppercut Launcher
-        move = { id: 'rising_uppercut', anim: 'punch', timeScale: 1.65, impactDelay: 0.15, lungeMax: 1.15, dmg: 42, range: 2.6, launch: 2.4, knockbackDist: 1.4, isFinisher: true, heavy: true, hitY: HIT_Y.head, tilt: 1.15 };
-      } else if (resolved.direction === 'up') {
-        // Air Downward Cleave
-        move = { id: 'air_cleave', anim: 'dive_slam', timeScale: 1.55, impactDelay: 0.16, lungeMax: 1.35, dmg: 44, range: 2.85, knockbackDist: 1.8, isFinisher: true, heavy: true, hitY: HIT_Y.chest, tilt: -0.65 };
+    if (isAtkButton) {
+      if (airborne) {
+        move = {
+          id: 'air_cleave', anim: 'dive_slam', timeScale: 1.30, impactDelay: 0.22,
+          lungeMax: 1.15, dmg: 44, range: 2.85, knockbackDist: 1.7,
+          isFinisher: true, heavy: true, hitY: HIT_Y.chest, hitReact: 'punch_hit', tilt: -0.65
+        };
+      } else if (sector === 'forward') {
+        player.rig?.playFBXClip?.('sprint_dash', { timeScale: 1.75, fade: 0.05, lock: false });
+        move = {
+          id: 'lunging_thrust', anim: 'sword_combo', timeScale: 1.20, impactDelay: 0.22,
+          lungeMax: 1.70, dmg: 38, range: 2.90, knockbackDist: 1.5,
+          heavy: true, hitY: HIT_Y.chest, hitReact: 'punch_hit', tilt: 0.15
+        };
+      } else if (sector === 'down' || sector === 'down_back') {
+        move = {
+          id: 'rising_uppercut', anim: 'uppercut', timeScale: 1.20, impactDelay: 0.22,
+          lungeMax: 0, dmg: 44, range: 2.65, launch: 2.5, knockbackDist: 1.2,
+          isFinisher: true, heavy: true, hitY: HIT_Y.head, hitReact: 'punch_hit', tilt: 1.15
+        };
       } else {
-        // Neutral / Back: 3-Hit Punch / Sword Combo
         const stepIdx = this._step % 3;
         this._step = (this._step + 1) % 3;
         this._resetTimer = COMBAT_BALANCE.COMBO_TIMING.COMBO_RESET_TIME;
         if (stepIdx === 0) {
-          move = { id: 'punch1', anim: 'punch', timeScale: 1.65, impactDelay: 0.15, lungeMax: 1.05, dmg: 26, range: 2.6, knockbackDist: 0.8, heavy: false, hitY: HIT_Y.head, tilt: 0.35 };
+          move = {
+            id: 'punch1', anim: 'punch', timeScale: 1.20, impactDelay: 0.22,
+            lungeMax: 0, dmg: 26, range: 2.65, knockbackDist: 0.6,
+            heavy: false, hitY: HIT_Y.head, hitReact: 'punch_hit', tilt: 0.35
+          };
         } else if (stepIdx === 1) {
-          move = { id: 'punch2', anim: 'punch', timeScale: 1.65, impactDelay: 0.15, lungeMax: 1.1, dmg: 30, range: 2.65, knockbackDist: 0.9, heavy: false, hitY: HIT_Y.chest, tilt: -0.45 };
+          move = {
+            id: 'punch2', anim: 'punch', timeScale: 1.20, impactDelay: 0.22,
+            lungeMax: 0, dmg: 30, range: 2.70, knockbackDist: 0.75,
+            heavy: false, hitY: HIT_Y.chest, hitReact: 'punch_hit', tilt: -0.45
+          };
         } else {
-          move = { id: 'sword_finisher', anim: 'sword_combo', timeScale: 1.65, impactDelay: 0.15, lungeMax: 1.35, dmg: 42, range: 2.85, knockbackDist: 1.6, isFinisher: true, heavy: true, hitY: HIT_Y.chest, tilt: -0.55 };
+          this.cancelPending();
+          if (target) this._registerRapidComboHit(target);
+          bladeCombos.performSlash(ctx, { target, facing, comboFinisher: true });
+          return;
         }
       }
     } else {
-      // KICK Matrix
-      if (resolved?.direction === 'down') {
-        // Low Ankle Sweep: trips enemy onto their back!
-        move = { id: 'low_sweep', anim: 'kick_low', timeScale: 1.75, impactDelay: 0.14, lungeMax: 1.15, dmg: 32, range: 2.75, knockbackDist: 0.9, isKnockdown: true, isHeavyKick: true, heavy: true, hitY: HIT_Y.ankle, tilt: 0.08 };
-      } else if (resolved?.direction === 'forward') {
-        // High Face Kick (Y = 1.65 head impact)
-        move = { id: 'high_face_kick', anim: 'kick_high', timeScale: 1.75, impactDelay: 0.17, lungeMax: 1.25, dmg: 40, range: 2.85, knockbackDist: 1.8, isHeavyKick: true, guardBreak: true, heavy: true, hitY: HIT_Y.head, tilt: -0.22 };
-      } else if (resolved?.direction === 'up') {
-        // Flying Dragon Jump Kick
-        move = { id: 'flying_jump_kick', anim: 'kick_high', timeScale: 1.75, impactDelay: 0.17, lungeMax: 1.45, dmg: 42, range: 2.9, knockbackDist: 1.8, isKnockdown: true, isHeavyKick: true, heavy: true, hitY: HIT_Y.head, tilt: -0.35 };
+      if (airborne || sector === 'up' || sector === 'up_forward') {
+        move = {
+          id: 'flying_kick', anim: 'flying_kick', timeScale: 1.25, impactDelay: 0.24,
+          lungeMax: 1.45, dmg: 44, range: 2.95, knockbackDist: 1.8,
+          isKnockdown: true, isHeavyKick: true, heavy: true, hitY: HIT_Y.head, hitReact: 'kick_hit', tilt: -0.35
+        };
+      } else if (sector === 'back' || sector === 'down_back') {
+        // Back + KICK -> 360 spinning hook kick IN PLACE without sliding forward or walking away
+        player.velocity.x = 0;
+        move = {
+          id: 'spin_kick', anim: 'spin_kick', timeScale: 1.25, impactDelay: 0.24,
+          lungeMax: 0, dmg: 42, range: 2.90, knockbackDist: 1.7,
+          isHeavyKick: true, guardBreak: true, heavy: true, hitY: HIT_Y.head, hitReact: 'kick_hit', tilt: -0.55
+        };
+      } else if (sector === 'down') {
+        move = {
+          id: 'low_sweep', anim: 'kick_low', timeScale: 1.25, impactDelay: 0.24,
+          lungeMax: 0, dmg: 32, range: 2.80, knockbackDist: 0.8,
+          isKnockdown: true, isHeavyKick: true, heavy: true, hitY: HIT_Y.ankle, hitReact: 'kick_hit', tilt: 0.08
+        };
+      } else if (sector === 'forward') {
+        move = {
+          id: 'high_face_kick', anim: 'kick_high', timeScale: 1.25, impactDelay: 0.24,
+          lungeMax: 1.35, dmg: 40, range: 2.90, knockbackDist: 1.7,
+          isHeavyKick: true, guardBreak: true, heavy: true, hitY: HIT_Y.head, hitReact: 'kick_hit', tilt: -0.22
+        };
       } else {
-        // Neutral / Back: Fast Mid Roundhouse
-        move = { id: 'mid_roundhouse', anim: 'kick_high', timeScale: 1.75, impactDelay: 0.17, lungeMax: 1.15, dmg: 36, range: 2.8, knockbackDist: 1.5, isHeavyKick: true, guardBreak: true, heavy: true, hitY: HIT_Y.chest, tilt: -0.18 };
+        const kickIdx = this._kickStep % 3;
+        this._kickStep = (this._kickStep + 1) % 3;
+        this._kickResetTimer = COMBAT_BALANCE.COMBO_TIMING.COMBO_RESET_TIME + 0.15;
+        if (kickIdx === 0) {
+          move = {
+            id: 'mid_roundhouse', anim: 'kick_high', timeScale: 1.25, impactDelay: 0.24,
+            lungeMax: 0, dmg: 32, range: 2.80, knockbackDist: 0.7,
+            isHeavyKick: false, heavy: false, hitY: HIT_Y.chest, hitReact: 'kick_hit', tilt: -0.18
+          };
+        } else if (kickIdx === 1) {
+          move = {
+            id: 'low_snap_kick', anim: 'kick_low', timeScale: 1.25, impactDelay: 0.24,
+            lungeMax: 0, dmg: 34, range: 2.80, knockbackDist: 0.8,
+            isHeavyKick: false, heavy: false, hitY: HIT_Y.chest, hitReact: 'kick_hit', tilt: 0.15
+          };
+        } else {
+          move = {
+            id: 'tornado_kick', anim: 'tornado_kick', timeScale: 1.25, impactDelay: 0.24,
+            lungeMax: 0, dmg: 48, range: 3.00, knockbackDist: 1.85,
+            isFinisher: true, isKnockdown: true, isHeavyKick: true, guardBreak: true, heavy: true,
+            hitY: HIT_Y.head, hitReact: 'kick_hit', tilt: -0.45
+          };
+        }
       }
     }
 
@@ -289,7 +372,6 @@ export default {
     const nowSec = performance.now() / 1000;
     this._lastPlayerAtkTime = nowSec;
 
-    // Weapon Clash check: both fighters swung within 0.12s at close range
     if (target && target.alive !== false) {
       const dist = Math.hypot(target.position.x - player.position.x, (target.position.z || 0) - player.position.z);
       const enemySwinging = (nowSec - this._lastEnemyAtkTime <= 0.12) || target.aiState === 'attack';
@@ -301,7 +383,6 @@ export default {
         bus.emit('camera:shake_request', { amount: 0.45 });
         bus.emit('banner:show', { title: 'WEAPON CLASH!', sub: 'STEEL PARRY SPARKS', ms: 650 });
 
-        // 1.0m mutual recoil
         const boundX = (CONST.ARENA?.BOUNDARY_X ?? 9.0) - 0.6;
         player.position.x = THREE.MathUtils.clamp(player.position.x - facing * 1.0, -boundX, boundX);
         target.applyKnockback?.({ x: facing * 1.0, z: 0 });
@@ -314,14 +395,19 @@ export default {
 
     player.rig?.playFBXClip?.(move.anim, { timeScale: finalScale, fade: 0.08, lock: true });
     player.anim?.play(move.anim, { force: true, lock: true, timeScale: finalScale, fade: 0.08 });
-    player.attackLock = Math.max(player.attackLock, scaledDelay + 0.06);
+    player.attackLock = Math.max(player.attackLock, scaledDelay + 0.08);
 
-    const lungeX = this._computeLungeX(player, target, facing, move.lungeMax || 1.2, 1.15);
-    this._lungeTl = gsap.to(player.position, {
-      x: lungeX,
-      duration: Math.max(0.08, scaledDelay - 0.015),
-      ease: 'power3.out'
-    });
+    const lungeDelta = this._computeLungeDelta(player, target, facing, move.lungeMax || 0, 1.15);
+    if (lungeDelta !== 0) {
+      const lungeDuration = Math.max(0.06, scaledDelay - 0.01);
+      this._lunge = {
+        player,
+        remaining: lungeDuration,
+        speed: lungeDelta / lungeDuration
+      };
+    } else {
+      this._lunge = null;
+    }
 
     const elId = ctx.getActiveElement?.() || 'tejas';
     const elDef = CONST.ELEMENTS[elId.toUpperCase()] || CONST.ELEMENTS.TEJAS;
@@ -337,6 +423,17 @@ export default {
       elDef,
       timer: scaledDelay
     };
+  },
+
+  _registerRapidComboHit(target) {
+    if (!target) return;
+    let entry = this._comboHitsByTarget.get(target);
+    if (!entry) {
+      entry = { count: 0, timer: 0 };
+      this._comboHitsByTarget.set(target, entry);
+    }
+    entry.count += 1;
+    entry.timer = 0.52;
   },
 
   _executeImpact(strike) {
@@ -376,24 +473,25 @@ export default {
       heavy: !!move.heavy,
       crit: !!move.isFinisher,
       knockback: {
-        x: facing * (move.knockbackDist || 0.8),
+        x: facing * (move.knockbackDist || 0.7),
         z: 0
       },
       element: elId
     });
 
-    // Pooled Shadow Fight 2 Gold/Black Ink-Slash + White Shock-Ring at exact hitPoint
     this._combatFX?.impact(hitPos, move.tilt || 0.35, move.heavy ? 1.25 : 0.95);
 
     if (target.alive !== false && target.hp > 0) {
+      this._registerRapidComboHit(target);
+
       if (move.isKnockdown || move.isFinisher) {
         knockdown(target, facing);
-        target.rig?.playFBXClip?.('hit_heavy', { timeScale: 1.2, fade: 0.05, lock: true });
+        target.rig?.playFBXClip?.('hit_heavy', { timeScale: 1.15, fade: 0.05, lock: true });
       } else if (move.isHeavyKick) {
-        target.rig?.playFBXClip?.('hit_heavy', { timeScale: 1.25, fade: 0.05, lock: true });
+        target.rig?.playFBXClip?.(move.hitReact || 'kick_hit', { timeScale: 1.25, fade: 0.05, lock: true });
         bus.emit('particle:burst', { position: target.position.clone().setY(0.1), color: 0xb8a99a, count: 14, speed: 4.5 });
       } else {
-        target.rig?.playFBXClip?.('hit', { timeScale: 1.5, fade: 0.04, lock: true });
+        target.rig?.playFBXClip?.(move.hitReact || 'punch_hit', { timeScale: 1.30, fade: 0.04, lock: true });
       }
     }
 
@@ -464,6 +562,43 @@ export default {
       this._resetTimer -= dt;
       if (this._resetTimer <= 0) this._step = 0;
     }
+    if (this._kickResetTimer > 0) {
+      this._kickResetTimer -= dt;
+      if (this._kickResetTimer <= 0) this._kickStep = 0;
+    }
+
+    for (const [target, entry] of this._comboHitsByTarget.entries()) {
+      if (entry.timer > 0) {
+        entry.timer -= dt;
+        if (entry.timer <= 0) {
+          if (
+            entry.count >= 4 &&
+            target &&
+            target.alive !== false &&
+            target.hp > 0 &&
+            !target.knockedDown &&
+            !target.rig?._cinematicLock
+          ) {
+            target.hitStun = Math.max(target.hitStun || 0, 0.85);
+            target.aiState = 'recover';
+            target.aiTimer = Math.max(target.aiTimer || 0, 0.65);
+            target.rig?.playFBXClip?.('hit_combo', { timeScale: 0.90, fade: 0.06, lock: true });
+            target.anim?.play?.('hit_combo', { force: true, lock: true, timeScale: 0.90 });
+            bus.emit('banner:show', { title: `${entry.count} HIT DIZZY!`, sub: 'GUARD SHATTERED', ms: 700 });
+          }
+          this._comboHitsByTarget.delete(target);
+        }
+      }
+    }
+
+    if (this._lunge) {
+      const L = this._lunge;
+      const stepDt = Math.min(dt, L.remaining);
+      const boundX = CONST.ARENA?.BOUNDARY_X ?? 9.0;
+      L.player.position.x = THREE.MathUtils.clamp(L.player.position.x + L.speed * stepDt, -boundX, boundX);
+      L.remaining -= dt;
+      if (L.remaining <= 0) this._lunge = null;
+    }
 
     if (this._pendingStrike) {
       this._pendingStrike.timer -= dt;
@@ -477,5 +612,6 @@ export default {
 
   dispose() {
     this.cancelPending();
+    this._comboHitsByTarget.clear();
   }
 };

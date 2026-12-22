@@ -1,15 +1,15 @@
-// KAGE FLASH — Katana / Energy Blade X-Slash Combo (Mapped to Mixamo 'sword_combo')
-// Two-stage diagonal X slashes with step-in lunge, 0.16s impact sync,
-// Armory weapon bonuses (Halilintar +10% speed / Sovereign Great-Blade +12% heavy dmg),
-// hit / hit_heavy reactions, 4.5m finisher knockback, and ground crater cracks.
+// KAGE FLASH — Katana / Energy Blade X-Slash Combo (Synced to scaledDt + sword_combo)
+// Chains cleanly from meleeCombos 3rd hit or direct player:blade_input,
+// uses scaledDt forward lunge (no GSAP wall-clock drift), triggers bounce knockdown on finisher,
+// and applies Armory weapon bonuses.
 
 import * as THREE from 'three';
-import { gsap } from 'gsap';
 import { CONST } from '../core/constants.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
 import { bus } from '../core/eventBus.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
 import { getEquippedWeapon } from '../characters/fighterRig.js';
+import { knockdown, HIT_Y } from './meleeCombos.js';
 
 export default {
   id: 'blade_combos',
@@ -20,7 +20,7 @@ export default {
   _slashIndex: 0,
   _resetTimer: 0,
   _pendingBlade: null,
-  _lungeTl: null,
+  _lunge: null,
 
   init(ctx) {
     bus.on('player:blade_input', (d) => this.performSlash(ctx, d));
@@ -33,8 +33,7 @@ export default {
   },
 
   cancelPending() {
-    this._lungeTl?.kill();
-    this._lungeTl = null;
+    this._lunge = null;
     this._pendingBlade = null;
   },
 
@@ -47,26 +46,27 @@ export default {
 
     this.cancelPending();
 
-    const isSecond = this._slashIndex === 1;
+    const isSecond = !!d?.comboFinisher || this._slashIndex === 1;
     this._slashIndex = isSecond ? 0 : 1;
     this._resetTimer = 0.85;
 
     const speedMul = weapon.speedBonus || 1.0;
-    const impactDelay = (isSecond ? 0.17 : 0.15) / speedMul;
+    const impactDelay = (isSecond ? 0.16 : 0.14) / speedMul;
 
-    // Trigger Mixamo 'sword_combo' clip
-    player.rig?.playFBXClip?.('sword_combo', { timeScale: 1.6 * speedMul, fade: 0.08, lock: true });
-    player.anim?.play('slash', { force: true, lock: true, timeScale: 1.6 * speedMul, fade: 0.08 });
+    player.rig?.playFBXClip?.('sword_combo', { timeScale: 1.65 * speedMul, fade: 0.08, lock: true });
+    player.anim?.play('sword_combo', { force: true, lock: true, timeScale: 1.65 * speedMul, fade: 0.08 });
     player.attackLock = Math.max(player.attackLock, impactDelay + 0.08);
 
-    // Step-in lunge toward opponent
+    // Scaled-dt forward lunge toward opponent
     if (target && target.alive !== false) {
       const dx = target.position.x - player.position.x;
-      if (Math.abs(dx) <= 3.1 && Math.abs(dx) > 1.25) {
-        const boundX = CONST.ARENA?.BOUNDARY_X ?? 9.0;
-        const step = Math.min(1.1, Math.abs(dx) - 1.2);
-        const targetX = THREE.MathUtils.clamp(player.position.x + Math.sign(dx) * step, -boundX, boundX);
-        this._lungeTl = gsap.to(player.position, { x: targetX, duration: impactDelay - 0.01, ease: 'power3.out' });
+      if (Math.abs(dx) <= 3.2 && Math.abs(dx) > 1.2) {
+        const step = Math.min(1.25, Math.abs(dx) - 1.15);
+        this._lunge = {
+          player,
+          remaining: impactDelay - 0.01,
+          speed: (Math.sign(dx) * step) / Math.max(0.05, impactDelay - 0.01)
+        };
       }
     }
 
@@ -99,10 +99,11 @@ export default {
 
     const formMul = ctx.getFormStats?.()?.damageMul || 1.0;
     const heavyMul = weapon.heavyBonus || 1.0;
-    const dmg = (isSecond ? 58 : 48) * formMul * heavyMul;
+    const dmg = (isSecond ? 54 : 44) * formMul * heavyMul;
 
-    const hitPos = target.position.clone();
-    hitPos.y = 1.35;
+    const hitPos = target.root
+      ? target.root.localToWorld(new THREE.Vector3(0, HIT_Y.chest, 0))
+      : target.position.clone().setY(HIT_Y.chest);
 
     bus.emit('enemy:damage', {
       enemy: target,
@@ -110,11 +111,14 @@ export default {
       amount: dmg,
       heavy: true,
       crit: isSecond,
-      knockback: { x: facing * (isSecond ? 4.5 : 1.8), z: 0 },
+      knockback: { x: facing * (isSecond ? 4.2 : 1.6), z: 0 },
       element: elId
     });
 
     if (target.alive !== false && target.hp > 0) {
+      if (isSecond) {
+        knockdown(target, facing);
+      }
       target.rig?.playFBXClip?.(isSecond ? 'hit_heavy' : 'hit', {
         timeScale: isSecond ? 1.25 : 1.5,
         fade: 0.05,
@@ -132,7 +136,7 @@ export default {
       facing,
       tiltZ: isSecond ? -0.55 : 0.55,
       color: slashColor,
-      scale: isSecond ? 1.55 : 1.15,
+      scale: isSecond ? 1.5 : 1.15,
       life: 0.26,
       spin: isSecond ? -4.5 : 4.5
     });
@@ -141,10 +145,10 @@ export default {
       facing,
       tiltZ: isSecond ? 0.55 : -0.55,
       color: elDef.color2 || 0xffffff,
-      scale: isSecond ? 1.25 : 0.95,
+      scale: isSecond ? 1.2 : 0.95,
       life: 0.22
     });
-    bus.emit('particle:burst', { position: hitPos, color: slashColor, count: isSecond ? 22 : 14, speed: 5.5 });
+    bus.emit('particle:burst', { position: hitPos, color: slashColor, count: isSecond ? 20 : 12, speed: 5.2 });
 
     if (isSecond) {
       const craterPos = target.position.clone().setY(0.02);
@@ -172,6 +176,15 @@ export default {
     if (this._resetTimer > 0) {
       this._resetTimer -= dt;
       if (this._resetTimer <= 0) this._slashIndex = 0;
+    }
+
+    if (this._lunge) {
+      const L = this._lunge;
+      const stepDt = Math.min(dt, L.remaining);
+      const boundX = CONST.ARENA?.BOUNDARY_X ?? 9.0;
+      L.player.position.x = THREE.MathUtils.clamp(L.player.position.x + L.speed * stepDt, -boundX, boundX);
+      L.remaining -= dt;
+      if (L.remaining <= 0) this._lunge = null;
     }
 
     if (this._pendingBlade) {

@@ -2,7 +2,6 @@
    KAGE FLASH — Non-Blocking Banner/Combo + Mobile Landscape & Safe-Area CSS
    ========================================================================== */
 
-/* Compact Top-Center Banner (NEVER blocks fighters in the arena) */
 #kf-banner-layer {
   position: fixed;
   top: 72px !important;
@@ -44,7 +43,7 @@
   margin-top: 2px;
 }
 
-/* Upper-right Combo Counter (never overlaps ATK button on Desktop or Mobile) */
+/* Upper-right Combo Counter (never overlaps bottom-right ATK button) */
 .kf-hud-right {
   top: 86px !important;
   right: 18px !important;
@@ -56,7 +55,7 @@
   font-size: clamp(18px, 3vw, 26px) !important;
 }
 
-/* 1. Portrait Mode Overlay (Prompts player to rotate to Landscape) */
+/* Portrait Orientation Warning Overlay */
 @media screen and (orientation: portrait) and (max-width: 900px) {
   body::after {
     content: "↻ ROTATE PHONE TO LANDSCAPE MODE";
@@ -79,7 +78,7 @@
   }
 }
 
-/* 2. Mobile & Tablet Landscape Responsive Fit */
+/* Mobile & Tablet Landscape Fit */
 @media screen and (max-width: 960px), screen and (max-height: 520px) {
   .kf-hud-top {
     padding: 22px max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left)) !important;

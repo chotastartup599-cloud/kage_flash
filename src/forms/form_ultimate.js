@@ -1,8 +1,7 @@
-// KAGE FLASH — Stage 3 Form: ULTIMATE (Six-Paths Sovereign Mode)
-// No cylinder/cone lampshade mesh! Updates HUD badge to "STAGE 3 — ULTIMATE",
-// gives Hokage cloak radiant Golden-Cyan Six-Paths glow, spawns 3 orbiting golden chakra orbs
-// behind shoulders (Math.cos(a)*0.48, 1.45+Math.sin(a)*0.25, -0.48-Math.sin(a)*0.12),
-// equips Dual Energy Blades + swirling mini-Rasengan on left hand, and calls dashGhost() on dashes.
+// KAGE FLASH — Stage 3 Form: ULTIMATE (Six-Paths Sovereign Mode — Standalone Export Default)
+// Radiant Golden-Cyan Six-Paths cloak, 3 orbiting golden Truth-Seeking Orbs behind shoulders,
+// Dual Energy Blades + cleanly offset Left-Hand Mini-Rasengan (zero clipping with left weapon),
+// dashGhost() mirror assists, and silent reattachVisuals() on ROUND_START carry-over.
 
 import * as THREE from 'three';
 import { FORM_STATS } from '../config/formStats.js';
@@ -40,13 +39,14 @@ export default {
   name: 'ULTIMATE',
   title: FORM_STATS.ultimate.title,
   description: FORM_STATS.ultimate.description,
-  stats: FORM_STATS.ultimate,
+  stats: { ...FORM_STATS.ultimate, attackSpeedMul: 1.25, speedMul: 1.30, jumpMul: 1.25 },
 
   _mirrorAssistCd: 0,
   _orbsGroup: null,
   _orbs: [],
   _rasenganGroup: null,
   _groundRing: null,
+  _regenAccum: 0,
   _t: 0,
 
   _updateHudBadge() {
@@ -59,7 +59,6 @@ export default {
     const rig = player?.rig;
     if (!rig) return;
 
-    // 1. Radiant Golden-Cyan Six-Paths Chakra Cloak & Rim Glow
     if (rig.materials?.cloak) {
       rig.materials.cloak.color.setHex(0xffe680);
       rig.materials.cloak.emissive.setHex(0xffae00);
@@ -79,11 +78,9 @@ export default {
       rig.parts.auraLight.intensity = 2.4;
     }
 
-    // Equip Dual Energy Blades
     if (rig.twinBladeGroup) rig.twinBladeGroup.visible = true;
     if (rig.leftKunai) rig.leftKunai.visible = false;
 
-    // 2. 3 Orbiting Golden Chakra Orbs behind shoulders (exact orbital coordinates)
     if (!this._orbsGroup) {
       const grp = new THREE.Group();
       grp.name = 'Stage3ChakraOrbs';
@@ -102,62 +99,60 @@ export default {
     }
     this._orbsGroup.visible = true;
 
-    // 3. Swirling Mini-Rasengan on Left Hand (Mixamo LeftHand compensated)
-    const leftHandAnchor = rig._boneAnchors?.leftHandBone || rig.parts?.leftArm?.hand;
-    if (leftHandAnchor) {
-      if (!this._rasenganGroup) {
-        const rGrp = new THREE.Group();
-        rGrp.name = 'Stage3LeftHandMiniRasengan';
+    if (!this._rasenganGroup) {
+      const rGrp = new THREE.Group();
+      rGrp.name = 'Stage3LeftHandMiniRasengan';
 
-        const ballMat = new THREE.ShaderMaterial({
-          uniforms: { time: { value: 0 } },
-          vertexShader: MINI_RASENGAN_VERT,
-          fragmentShader: MINI_RASENGAN_FRAG
-        });
-        const core = new THREE.Mesh(new THREE.SphereGeometry(0.14, 24, 18), ballMat);
-
-        const ringMat = new THREE.MeshBasicMaterial({
-          color: 0x35bfff,
-          transparent: true,
-          opacity: 0.78,
-          depthWrite: false
-        });
-        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.012, 8, 32), ringMat);
-        rGrp.add(core, ring);
-        rGrp.userData = { ballMat, ring, ringMat };
-        this._rasenganGroup = rGrp;
-      }
-
-      if (this._rasenganGroup.parent !== leftHandAnchor) {
-        leftHandAnchor.add(this._rasenganGroup);
-        if (rig._boneAnchors?.leftHandBone) {
-          leftHandAnchor.updateWorldMatrix(true, false);
-          const ws = new THREE.Vector3();
-          leftHandAnchor.getWorldScale(ws);
-          const inv = 1 / Math.max(ws.y, 0.0001);
-          this._rasenganGroup.scale.setScalar(inv);
-          this._rasenganGroup.position.set(0, 0.06 * inv, 0.05 * inv);
-        } else {
-          this._rasenganGroup.scale.setScalar(1);
-          this._rasenganGroup.position.set(0, -0.05, 0.05);
-        }
-      }
-      this._rasenganGroup.visible = true;
+      const ballMat = new THREE.ShaderMaterial({
+        uniforms: { time: { value: 0 } },
+        vertexShader: MINI_RASENGAN_VERT,
+        fragmentShader: MINI_RASENGAN_FRAG
+      });
+      const core = new THREE.Mesh(new THREE.SphereGeometry(0.14, 24, 18), ballMat);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0x35bfff,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false
+      });
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.012, 8, 32), ringMat);
+      rGrp.add(core, ring);
+      rGrp.userData = { ballMat, ring, ringMat };
+      this._rasenganGroup = rGrp;
     }
 
-    // 4. Golden-Cyan Ground Ring
+    const leftHandAnchor = rig._boneAnchors?.leftHandBone || rig.parts?.leftArm?.hand;
+    if (leftHandAnchor && this._rasenganGroup.parent !== leftHandAnchor) {
+      leftHandAnchor.add(this._rasenganGroup);
+      if (rig._boneAnchors?.leftHandBone) {
+        leftHandAnchor.updateWorldMatrix(true, false);
+        const ws = new THREE.Vector3();
+        leftHandAnchor.getWorldScale(ws);
+        const inv = 1 / Math.max(ws.y, 0.0001);
+        this._rasenganGroup.scale.setScalar(inv);
+        this._rasenganGroup.position.set(0.14 * inv, 0.24 * inv, 0.20 * inv);
+      } else {
+        this._rasenganGroup.scale.setScalar(1);
+        this._rasenganGroup.position.set(0.14, 0.14, 0.22);
+      }
+    }
+    this._rasenganGroup.visible = true;
+
     if (!this._groundRing) {
       const ringMat = new THREE.MeshBasicMaterial({
         color: 0xffd75a,
         transparent: true,
-        opacity: 0.7,
+        opacity: 0.78,
         blending: THREE.AdditiveBlending,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
         side: THREE.DoubleSide,
         depthWrite: false
       });
-      const ring = new THREE.Mesh(new THREE.RingGeometry(0.88, 1.0, 40), ringMat);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.88, 1.04, 40), ringMat);
       ring.rotation.x = -Math.PI * 0.5;
-      ring.position.y = 0.03;
+      ring.position.y = 0.06;
+      ring.renderOrder = 5;
       ring.userData.mat = ringMat;
       this._groundRing = ring;
     }
@@ -165,6 +160,11 @@ export default {
       rig.modelGroup.add(this._groundRing);
     }
     this._groundRing.visible = true;
+  },
+
+  reattachVisuals(ctx) {
+    this._attachSixPathsVisuals(ctx);
+    this._updateHudBadge();
   },
 
   _cleanupVisuals(ctx) {
@@ -201,18 +201,20 @@ export default {
     }
   },
 
-  onEnter(ctx) {
+  onEnter(ctx, opts = {}) {
     const { player } = ctx || {};
     player?.setForm?.('ultimate', 0xffd166);
     this._mirrorAssistCd = 0;
     this._attachSixPathsVisuals(ctx);
     this._updateHudBadge();
 
-    bus.emit('form:visual_update', { formId: 'ultimate', stage: 3, auraColor: 0xffd166 });
-    bus.emit('silhouette:pulse', { seconds: 4.5 });
-    bus.emit('camera:finisher', { duration: 1.2, tiltDeg: 18 });
-    bus.emit('sfx:play', { id: 'ultimate_awaken' });
-    bus.emit('banner:show', { title: 'SOVEREIGN MODE', sub: 'STAGE 3 — ULTIMATE', ms: 1600 });
+    if (!opts.silent) {
+      bus.emit('form:visual_update', { formId: 'ultimate', stage: 3, auraColor: 0xffd166 });
+      bus.emit('silhouette:pulse', { seconds: 4.5 });
+      bus.emit('camera:finisher', { duration: 1.2, tiltDeg: 18 });
+      bus.emit('sfx:play', { id: 'ultimate_awaken' });
+      bus.emit('banner:show', { title: 'SOVEREIGN MODE', sub: 'STAGE 3 — ULTIMATE', ms: 1600 });
+    }
   },
 
   onExit(ctx) {
@@ -290,6 +292,7 @@ export default {
 
   update(dt, ctx) {
     this._t += dt;
+    this._regenAccum += dt;
     this._updateHudBadge();
 
     if (this._mirrorAssistCd > 0) {
@@ -297,16 +300,22 @@ export default {
     }
 
     const player = ctx?.player;
-    // +30% Movement Speed boost + +5 Energy regen/sec
-    if (player && Math.abs(player.velocity?.x || 0) > 0.3 && player.attackLock <= 0) {
-      const boundX = CONST.ARENA?.BOUNDARY_X ?? 9.0;
-      player.position.x = THREE.MathUtils.clamp(
-        player.position.x + player.velocity.x * 0.30 * dt,
-        -boundX,
-        boundX
-      );
+    if (player && player.attackLock <= 0) {
+      if (Math.abs(player.velocity?.x || 0) > 0.3) {
+        const boundX = CONST.ARENA?.BOUNDARY_X ?? 9.0;
+        player.position.x = THREE.MathUtils.clamp(
+          player.position.x + player.velocity.x * 0.30 * dt,
+          -boundX,
+          boundX
+        );
+      }
+      if (!player.grounded && (player.velocity?.y || 0) > 0.5) {
+        player.position.y += player.velocity.y * 0.30 * dt;
+      }
     }
-    if (Math.floor(this._t * 2) !== Math.floor((this._t - dt) * 2)) {
+
+    if (this._regenAccum >= 0.5) {
+      this._regenAccum -= 0.5;
       bus.emit('energy:gain', { amount: 2.5, reason: 'ultimate_regen' });
     }
 
@@ -314,7 +323,6 @@ export default {
       this._attachSixPathsVisuals(ctx);
     }
 
-    // Exact orbital formula behind shoulders
     if (this._orbs.length) {
       this._orbs.forEach((orb, i) => {
         const a = this._t * 1.5 + (i * Math.PI * 2) / 3;

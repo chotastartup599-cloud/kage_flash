@@ -1,7 +1,6 @@
-// KAGE FLASH — Cinematic Anime Spline Camera Rig
-// Eye-level 2.5D Shadow Fight 2 framing + CatmullRomCurve3 spline camera orbits,
-// 35° Z-axis Dutch roll tilt, smooth FOV stretch (50° -> 43° -> 62° -> 50°),
-// 0.14s Teleport Whip-Pan, low-angle Animal Summons, and screen-edge anime speedLines.
+// KAGE FLASH — Protected Spline Camera Rig + 14° Downward Seal Mandala Pitch Tilt
+// Fixes: GREAT_END and modeTimer NEVER cancel an active 'spline' camera,
+// and Ground Chakra Seal ignition smoothly tilts camera 14° downward to frame the floor runes!
 
 import * as THREE from 'three';
 import { CONST } from '../core/constants.js';
@@ -41,7 +40,12 @@ export class CameraRig {
     this.whipTimer = 0;
     this.whipDuration = 0.14;
 
-    // Spline camera state driven by Great Rasgan timeline
+    // 14° downward pitch tilt when Ground Chakra Seal ignites
+    this.sealPitchTimer = 0;
+    this.sealPitchDuration = 1.1;
+    this.sealPitchDeg = 14;
+
+    // Spline camera state
     this.splineCurve = null;
     this.splineProgress = 0;
     this.splineRoll = 0;
@@ -79,6 +83,12 @@ export class CameraRig {
     bus.on(E.TELEPORT_FLASH, triggerWhip);
     bus.on('camera:teleport_flash', triggerWhip);
 
+    bus.on('camera:seal_pitch', (d) => {
+      this.sealPitchDuration = d?.duration || 1.15;
+      this.sealPitchTimer = this.sealPitchDuration;
+      this.sealPitchDeg = d?.pitchDeg ?? 14;
+    });
+
     bus.on('animal:summon', (d) => this.triggerSummon(1.05, d?.ctx?.player?.position));
     bus.on('camera:summon', (d) => this.triggerSummon(d?.duration || 1.05, d?.focusPos));
     bus.on('camera:speedlines', ({ visible } = {}) => this.setSpeedLines(!!visible));
@@ -91,16 +101,27 @@ export class CameraRig {
     bus.on(E.GREAT_START, () => {
       if (this.mode !== 'spline') this.triggerFinisher(1.6, 24);
     });
-    bus.on(E.GREAT_END, () => this.endFinisher());
+
+    // CRITICAL FIX: Never let GREAT_END cancel an active 'spline' camera!
+    bus.on(E.GREAT_END, () => {
+      if (this.mode !== 'spline') this.endFinisher();
+    });
+
     bus.on(E.CLASH_START, (d) => this.triggerClash(d?.pos, 2.4));
-    bus.on(E.CLASH_END, () => this.endFinisher());
+    bus.on(E.CLASH_END, () => {
+      if (this.mode !== 'spline') this.endFinisher();
+    });
     bus.on('finisher:impact', (d) => {
       if (this.mode !== 'spline') this.triggerFinisher(1.25, 35, d?.pos);
     });
-    bus.on(E.FORM_EVOLVE, () => this.triggerFinisher(1.2, 20));
+    bus.on(E.FORM_EVOLVE, () => {
+      if (this.mode !== 'spline') this.triggerFinisher(1.2, 20);
+    });
     bus.on(E.STATE_CHANGE, ({ state }) => {
       if (state === STATES.TITLE) this.mode = 'title';
-      else if (state === STATES.PLAYING || state === STATES.DOJO) this.mode = 'duel';
+      else if (state === STATES.PLAYING || state === STATES.DOJO) {
+        if (this.mode !== 'spline') this.mode = 'duel';
+      }
       this.setSpeedLines(false);
     });
   }
@@ -139,6 +160,8 @@ export class CameraRig {
 
   beginSpline(curve, lookTarget) {
     this.mode = 'spline';
+    this.modeTimer = 0;
+    this.finisherTimer = 0;
     this.splineCurve = curve;
     this.splineProgress = 0;
     this.splineRoll = 0;
@@ -186,14 +209,15 @@ export class CameraRig {
   }
 
   endFinisher() {
+    if (this.mode === 'spline') return;
     this.finisherTimer = 0;
     this.modeTimer = 0;
-    this.splineCurve = null;
     this.setSpeedLines(false);
     this.mode = stateMachine.is(STATES.PLAYING, STATES.DOJO) ? 'duel' : 'title';
   }
 
   triggerClash(pos, duration = 2.4) {
+    if (this.mode === 'spline') return;
     this.mode = 'clash';
     this.clashTimer = duration;
     this.finisherTarget.copy(pos || new THREE.Vector3(CONST.ARENA?.CLASH_CENTER_X || 0, 1.35, 0));
@@ -245,18 +269,32 @@ export class CameraRig {
       this.comboZoom = Math.max(0, this.comboZoom - rawDt * 1.45);
     }
 
+    // Smooth 14° downward pitch envelope when Ground Chakra Seal ignites
+    let sealBlend = 0;
+    if (this.sealPitchTimer > 0) {
+      this.sealPitchTimer = Math.max(0, this.sealPitchTimer - rawDt);
+      const u = 1 - this.sealPitchTimer / this.sealPitchDuration;
+      sealBlend = Math.sin(Math.min(1, u) * Math.PI);
+    }
+
     const cam = this.camera;
     const C = CONST.CAMERA || {};
 
-    // CatmullRomCurve3 spline camera mode (Great Rasgan 4-beat anime movie sequence)
+    // Protected Spline Camera Mode
     if (this.mode === 'spline' && this.splineCurve) {
       const pt = this.splineCurve.getPoint(THREE.MathUtils.clamp(this.splineProgress, 0, 1));
       cam.position.copy(pt);
+      // Slight elevation lift during seal ignition so floor mandala reads richly
+      cam.position.y += sealBlend * 0.95;
       cam.position.x += cameraShake.offset.x;
       cam.position.y += cameraShake.offset.y;
       cam.position.z += cameraShake.offset.z;
-      this.lookAt.lerp(this.splineLookAt, Math.min(1, rawDt * 16));
+
+      this._tmpLook.copy(this.splineLookAt);
+      this._tmpLook.y -= sealBlend * 0.65;
+      this.lookAt.lerp(this._tmpLook, Math.min(1, rawDt * 16));
       cam.lookAt(this.lookAt);
+
       const totalRoll = cameraShake.offset.roll + this.splineRoll;
       if (Math.abs(totalRoll) > 0.0004) cam.rotateZ(totalRoll);
       if (Math.abs(cam.fov - this.splineFov) > 0.02) {
@@ -287,7 +325,7 @@ export class CameraRig {
       targetFov = 42;
     } else if (this.mode === 'summon') {
       this.modeTimer -= rawDt;
-      if (this.modeTimer <= 0) this.endFinisher();
+      if (this.modeTimer <= 0 && this.mode === 'summon') this.endFinisher();
       this._getDuelFocus(this._tmpTarget, this._tmpLook);
       this._tmpLook.y = 1.95;
       const yaw = THREE.MathUtils.degToRad(12);
@@ -302,7 +340,7 @@ export class CameraRig {
       glideSpeed = 11.0;
     } else if (this.mode === 'clash') {
       this.clashTimer -= rawDt;
-      if (this.clashTimer <= 0) this.endFinisher();
+      if (this.clashTimer <= 0 && this.mode === 'clash') this.endFinisher();
       const p = this.finisherTarget;
       this._tmpLook.set(p.x, 1.42, p.z);
       this._tmpPos.set(p.x, 1.62, p.z + 6.4);
@@ -311,7 +349,7 @@ export class CameraRig {
       targetTilt = THREE.MathUtils.degToRad(10);
     } else if (this.mode === 'finisher') {
       this.finisherTimer -= rawDt;
-      if (this.finisherTimer <= 0) this.endFinisher();
+      if (this.finisherTimer <= 0 && this.mode === 'finisher') this.endFinisher();
       const k = Math.max(0, this.finisherTimer / (this.finisherDuration || 1.4));
       const p = this.finisherTarget;
       this._getDuelFocus(this._tmpTarget, this._tmpLook);
@@ -341,9 +379,10 @@ export class CameraRig {
       const eyeY = this.EYE_HEIGHT + (this._tmpLook.y - this.LOOK_HEIGHT) * 0.75;
       this._tmpPos.set(
         this._tmpLook.x,
-        eyeY,
+        eyeY + sealBlend * 1.15,
         this._tmpLook.z + targetDist
       );
+      this._tmpLook.y -= sealBlend * 0.85;
       targetFov = this.DUEL_FOV - this.comboZoom * 2.0 + whipFovBoost;
       targetTilt = 0;
     }

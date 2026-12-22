@@ -1,7 +1,9 @@
+// src/specialMoves/comboExecutor.js
 // KAGE FLASH — Smart GREAT Button & 4-Slot Combo Executor
-// When Purple GREAT Charge >= 1 (and unlocked): executes active 4-slot Mega Combo preset
-// with per-move Mixamo magic clips (magic_summon, magic_agni, magic_area, magic_beam) & camera cues.
-// When Purple GREAT Charge === 0: checks >= 35 Blue Energy and launches fast Small Rasgan!
+// Defaults to Preset C3 (God Combo ending in great_rasgan),
+// supports live C1/C2/C3 switching via combo:preset_select / combo:select_preset,
+// extends Slot 4 Rasgan wait by +1.85s (2.25s total) so GREAT_END never cuts off the spline camera,
+// and triggers Small Rasgan (isSmall: true) when GREAT Charge === 0 and Energy >= 35.
 
 import * as THREE from 'three';
 import { CONST } from '../core/constants.js';
@@ -28,7 +30,7 @@ export default {
   _ctxRef: null,
   _scene: null,
   _presets: [],
-  _activePresetIndex: 0,
+  _activePresetIndex: 2, // Default active preset = C3 God Combo (great_rasgan)
   _availability: { unlocked: false, charges: 1, max: 1 },
 
   _running: false,
@@ -57,10 +59,20 @@ export default {
       bus.on('great:availability', (a) => {
         if (a) this._availability = { ...this._availability, ...a };
       });
-      bus.on('combo:preset_select', ({ index }) => this.selectPreset(index));
+      bus.on('combo:preset_select', ({ index } = {}) => {
+        if (index !== undefined) this.selectPreset(index);
+      });
+      bus.on('combo:select_preset', ({ index } = {}) => {
+        if (index !== undefined) this.selectPreset(index);
+      });
       bus.on('combo:preset_save', ({ index, blocks, name }) => this.savePreset(index, blocks, name));
       bus.on(CONST.EVENTS.ROUND_START, () => this.cancel());
     }
+
+    bus.emit('combo:preset_changed', {
+      index: this._activePresetIndex,
+      preset: this.getActivePreset()
+    });
   },
 
   _loadPresets() {
@@ -70,12 +82,13 @@ export default {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length === 3) {
           this._presets = parsed;
-          this._activePresetIndex = 0;
+          this._activePresetIndex = 2;
           return;
         }
       }
     } catch (_) {}
     this._presets = JSON.parse(JSON.stringify(DEFAULT_PRESETS));
+    this._activePresetIndex = 2;
   },
 
   _persist() {
@@ -89,14 +102,19 @@ export default {
   },
 
   getActivePreset() {
-    return this._presets[this._activePresetIndex] || this._presets[0];
+    return this._presets[this._activePresetIndex] || this._presets[2] || this._presets[0];
   },
 
   selectPreset(index) {
-    if (index >= 0 && index < this._presets.length) {
-      this._activePresetIndex = index;
-      bus.emit('combo:preset_changed', { index, preset: this.getActivePreset() });
-    }
+    const idx = Number(index);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= this._presets.length) return;
+    if (this._activePresetIndex === idx) return;
+    this._activePresetIndex = idx;
+    bus.emit('combo:preset_changed', { index: idx, preset: this.getActivePreset() });
+  },
+
+  setPreset(index) {
+    this.selectPreset(index);
   },
 
   savePreset(index, blocks, name = null) {
@@ -129,7 +147,7 @@ export default {
     }
 
     const target = d?.target || player.target || (ctx.enemies || []).find((e) => e && e.alive !== false);
-    bus.emit('special:rasgan_cast', { ctx, target, free: true, mini: true });
+    bus.emit('special:rasgan_cast', { ctx, target, free: true, mini: true, isSmall: true });
     return true;
   },
 
@@ -147,14 +165,12 @@ export default {
 
     if (!stateMachine.is(STATES.PLAYING, STATES.DOJO)) return;
 
-    // 1. If Purple GREAT Charge >= 1 & unlocked -> Mega 4-Slot Preset Combo
     if (this._availability.unlocked && this._availability.charges >= 1) {
       bus.emit('great:charge_consume');
       this.startCombo(d);
       return;
     }
 
-    // 2. If Purple GREAT Charge === 0 (or locked in start-gate) -> fallback to Small Rasgan (35 Blue Energy)
     this._tryCastSmallRasgan(d);
   },
 
@@ -181,7 +197,8 @@ export default {
     let t = 0;
     resolved.forEach((block, i) => {
       const isLast = i === resolved.length - 1;
-      const duration = isLast ? 0.78 : 0.52;
+      const isRasgan = block.fxType === 'rasgan' || String(block.id || '').includes('rasgan');
+      const duration = isRasgan ? 2.25 : (isLast ? 0.78 : 0.52);
       steps.push({ block, index: i, time: t, duration, isLast });
       t += duration;
     });
@@ -197,7 +214,7 @@ export default {
 
     const lastStep = steps[steps.length - 1];
     this._qteStart = lastStep.time - 0.28;
-    this._qteEnd = lastStep.time + 0.12;
+    this._qteEnd = lastStep.time + 0.14;
 
     if (target && target.position && player) {
       const dist = Math.hypot(target.position.x - player.position.x, (target.position.z || 0) - (player.position.z || 0));
@@ -212,22 +229,19 @@ export default {
     }
 
     if (player) {
-      player.iFrames = Math.max(player.iFrames || 0, this._totalDuration + 0.4);
+      player.iFrames = Math.max(player.iFrames || 0, this._totalDuration + 0.45);
       player.attackLock = Math.max(player.attackLock || 0, this._totalDuration);
     }
 
     bus.emit(CONST.EVENTS.GREAT_START, { preset: preset.name, blocks: preset.blocks });
-    bus.emit('silhouette:pulse', { seconds: Math.max(3.0, this._totalDuration + 0.6) });
+    bus.emit('silhouette:pulse', { seconds: Math.max(3.2, this._totalDuration + 0.5) });
     bus.emit('camera:finisher', { duration: this._totalDuration, tiltDeg: 24, focusPos: target?.position?.clone?.() || null });
     bus.emit('sfx:play', { id: 'great_combo_start' });
-    bus.emit('banner:show', { title: 'GREAT COMBO', sub: preset.name, ms: 1300 });
+    bus.emit('banner:show', { title: 'GREAT COMBO', sub: preset.name, ms: 1200 });
   },
 
   update(dt) {
-    if (this._scene) {
-      fireConeFX.update?.(dt);
-    }
-
+    if (this._scene) fireConeFX.update?.(dt);
     if (!this._running) return;
     this._elapsed += dt;
     this._qteActive = !this._qteSuccess && this._elapsed >= this._qteStart && this._elapsed <= this._qteEnd;
@@ -258,13 +272,15 @@ export default {
       player.rig?.playFBXClip?.('sprint_dash', { timeScale: 1.75, fade: 0.06, lock: true });
       bus.emit('camera:teleport_flash');
     } else if (id.includes('blade') || id.includes('slash')) {
-      player.rig?.playFBXClip?.('sword_combo', { timeScale: 1.6, fade: 0.08, lock: true });
+      player.rig?.playFBXClip?.('sword_combo', { timeScale: 1.25, fade: 0.08, lock: true });
+    } else if (id.includes('uppercut')) {
+      player.rig?.playFBXClip?.('uppercut', { timeScale: 1.20, fade: 0.08, lock: true });
     } else if (id.includes('sweep')) {
-      player.rig?.playFBXClip?.('kick_low', { timeScale: 1.7, fade: 0.08, lock: true });
+      player.rig?.playFBXClip?.('kick_low', { timeScale: 1.25, fade: 0.08, lock: true });
     } else if (id.includes('kick')) {
-      player.rig?.playFBXClip?.('kick_high', { timeScale: 1.7, fade: 0.08, lock: true });
+      player.rig?.playFBXClip?.('kick_high', { timeScale: 1.25, fade: 0.08, lock: true });
     } else {
-      player.rig?.playFBXClip?.('punch', { timeScale: 1.6, fade: 0.08, lock: true });
+      player.rig?.playFBXClip?.('punch', { timeScale: 1.20, fade: 0.08, lock: true });
     }
   },
 
@@ -292,6 +308,11 @@ export default {
       }
     }
 
+    if (block.fxType === 'rasgan' || String(block.id || '').includes('rasgan')) {
+      bus.emit('special:rasgan_cast', { ctx, target, free: true, mini: false, isSmall: false });
+      return;
+    }
+
     this._playBlockMixamoClip(player, block);
 
     bus.emit(CONST.EVENTS.GREAT_STEP, {
@@ -309,11 +330,6 @@ export default {
 
     if (block.fxType === 'animal' && block.animalId && block.animalId !== 'none') {
       bus.emit('animal:summon', { id: block.animalId, ctx: { ...ctx, target } });
-      return;
-    }
-
-    if (block.fxType === 'rasgan') {
-      bus.emit('special:rasgan_cast', { ctx, target, free: true, mini: false });
       return;
     }
 
@@ -366,11 +382,7 @@ export default {
         scale: COMBAT_BALANCE.HIT_STOP.FINISHER_SCALE
       });
       bus.emit('silhouette:pulse', { seconds: 2.5 });
-      bus.emit('banner:show', {
-        title: block.name.toUpperCase(),
-        sub: 'GREAT FINISHER',
-        ms: 900
-      });
+      bus.emit('banner:show', { title: block.name.toUpperCase(), sub: 'GREAT FINISHER', ms: 900 });
       if (target?.position) {
         bus.emit('great:step', {
           pos: new THREE.Vector3(target.position.x, 0.02, target.position.z || 0),

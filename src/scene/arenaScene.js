@@ -1,6 +1,7 @@
-// KAGE FLASH — Shadow Fight 2 Multi-Theme Silhouette Dojo Arena
-// Sleek flat dark-silhouette ground plane + glowing rune horizon + 5 distinct SF2 themes
-// that randomly switch on each new match / ROUND_START (plus setTheme(index)).
+// KAGE FLASH — Shadow Fight 2 Multi-Theme Silhouette Dojo Arena (Pro Upgrade)
+// Features: Deduplicated single-switch theme triggers (zero 2x sky flicker),
+// deepened dark silhouette domain mode during GREAT combos, etched obsidian dojo floor,
+// dual counter-rotating arcane seals, atmospheric horizon mist, and glowing Toro lanterns.
 
 import * as THREE from 'three';
 import { CONST } from '../core/constants.js';
@@ -22,7 +23,8 @@ const THEMES = [
     hemiSky: 0xffb86b,
     hemiGround: 0x0b0706,
     runeColor: 0xffd166,
-    particleColor: 0xffbe55
+    particleColor: 0xffbe55,
+    mistColor: 0xff9a44
   },
   {
     id: 'crimson_blood_moon',
@@ -39,7 +41,8 @@ const THEMES = [
     hemiSky: 0xff4764,
     hemiGround: 0x090204,
     runeColor: 0xff3b5c,
-    particleColor: 0xff5a36
+    particleColor: 0xff5a36,
+    mistColor: 0xa61224
   },
   {
     id: 'emerald_bamboo_mist',
@@ -56,7 +59,8 @@ const THEMES = [
     hemiSky: 0x8ef5d4,
     hemiGround: 0x040d0c,
     runeColor: 0x38f2b8,
-    particleColor: 0xa6ffcb
+    particleColor: 0xa6ffcb,
+    mistColor: 0x2bc49f
   },
   {
     id: 'midnight_storm_temple',
@@ -73,7 +77,8 @@ const THEMES = [
     hemiSky: 0x85a9e6,
     hemiGround: 0x05070e,
     runeColor: 0x4dd2ff,
-    particleColor: 0x99ccff
+    particleColor: 0x99ccff,
+    mistColor: 0x335c99
   },
   {
     id: 'sacred_sakura_twilight',
@@ -90,7 +95,8 @@ const THEMES = [
     hemiSky: 0xffb3d4,
     hemiGround: 0x0b050f,
     runeColor: 0xff7eb9,
-    particleColor: 0xffb7d5
+    particleColor: 0xffb7d5,
+    mistColor: 0xc2548a
   }
 ];
 
@@ -116,9 +122,12 @@ export class ArenaScene {
     this.runeLineMat = null;
     this.runeEdgeGlowMat = null;
     this.floorEmblem = null;
+    this.floorEmblemOuter = null;
+    this.mistMat = null;
+    this._mistMesh = null;
 
-    // Animated atmosphere objects
     this._swayItems = [];
+    this._lanternCores = [];
     this._emberPoints = null;
     this._embersData = [];
     this._rainLines = null;
@@ -127,10 +136,14 @@ export class ArenaScene {
     this._lightningFlash = 0;
     this._rimFlash = 0;
     this._silhouetteBlend = 0;
+    this._greatDomainTarget = 0;
+    this._greatDomainBlend = 0;
+    this._lastThemeSwitchAt = 0;
     this._t = 0;
     this._initialized = false;
 
     this._baseRimIntensity = 3.2;
+    this._baseFillIntensity = 0.5;
     this._baseHemiIntensity = 0.45;
     this._baseAmbientIntensity = 0.22;
   }
@@ -151,19 +164,33 @@ export class ArenaScene {
     this._buildSkyBackdrop();
     this._buildFlatSilhouetteGround();
     this._buildAllThemes();
+    this._buildHorizonMist();
     this._buildAtmosphericParticles();
 
-    // Start with theme 0 or random
     this.setTheme(0);
 
     bus.on('finisher:impact', () => this._flashRim());
     bus.on(CONST.EVENTS.CLASH_START, () => this._flashRim());
 
-    // Switch to a random theme on each match / round start
-    const onRandomSwitch = () => this.setRandomTheme();
-    bus.on(CONST.EVENTS.ROUND_START || 'round:start', onRandomSwitch);
-    bus.on('game:start_match', onRandomSwitch);
-    bus.on('game:start_ladder_stage', onRandomSwitch);
+    bus.on(CONST.EVENTS.GREAT_START, () => {
+      this._greatDomainTarget = 1.0;
+    });
+    bus.on(CONST.EVENTS.GREAT_END || 'great:end', () => {
+      this._greatDomainTarget = 0;
+    });
+    bus.on(CONST.EVENTS.ROUND_END, () => {
+      this._greatDomainTarget = 0;
+    });
+
+    // Deduplicated single-switch theme triggers (450ms guard eliminates 2x sky flicker)
+    const onRoundOrDojoSwitch = () => {
+      const now = performance.now();
+      if (now - this._lastThemeSwitchAt < 450) return;
+      this._lastThemeSwitchAt = now;
+      this.setRandomTheme();
+    };
+    bus.on(CONST.EVENTS.ROUND_START || 'round:start', onRoundOrDojoSwitch);
+    bus.on('game:enter_dojo', onRoundOrDojoSwitch);
   }
 
   _buildLights() {
@@ -173,7 +200,6 @@ export class ArenaScene {
     this.ambientLight = new THREE.AmbientLight(0xffffff, this._baseAmbientIntensity);
     this.scene.add(this.ambientLight);
 
-    // Strong back-rim light for razor-sharp silhouette contrast
     this.rimLight = new THREE.DirectionalLight(0xffb347, this._baseRimIntensity);
     this.rimLight.position.set(0, 8.5, -14);
     this.rimLight.castShadow = true;
@@ -188,8 +214,7 @@ export class ArenaScene {
     this.rimLight.shadow.bias = -0.0005;
     this.scene.add(this.rimLight);
 
-    // Subtle front fill so character details/clothes stay legible
-    this.backLight = new THREE.DirectionalLight(0x7098b8, 0.55);
+    this.backLight = new THREE.DirectionalLight(0x7098b8, this._baseFillIntensity);
     this.backLight.position.set(4, 4, 14);
     this.scene.add(this.backLight);
   }
@@ -202,14 +227,14 @@ export class ArenaScene {
     this.skyTex = new THREE.CanvasTexture(this.skyCanvas);
     this.skyTex.colorSpace = THREE.SRGBColorSpace;
 
-    const skyGeo = new THREE.PlaneGeometry(110, 42);
+    const skyGeo = new THREE.PlaneGeometry(118, 46);
     const skyMat = new THREE.MeshBasicMaterial({
       map: this.skyTex,
       fog: false,
       depthWrite: false
     });
     this.skyBackdrop = new THREE.Mesh(skyGeo, skyMat);
-    this.skyBackdrop.position.set(0, 9.5, -36);
+    this.skyBackdrop.position.set(0, 10.0, -36);
     this.bgGroup.add(this.skyBackdrop);
   }
 
@@ -217,45 +242,76 @@ export class ArenaScene {
     if (!this.skyCtx || !this.skyTex) return;
     const grad = this.skyCtx.createLinearGradient(0, 0, 0, 256);
     grad.addColorStop(0.0, theme.skyTop);
-    grad.addColorStop(0.56, theme.skyMid);
+    grad.addColorStop(0.55, theme.skyMid);
     grad.addColorStop(0.92, theme.skyHorizon);
-    grad.addColorStop(1.0, '#07090c');
+    grad.addColorStop(1.0, '#06080c');
     this.skyCtx.fillStyle = grad;
     this.skyCtx.fillRect(0, 0, 16, 256);
     this.skyTex.needsUpdate = true;
+  }
+
+  _createDojoFloorTexture() {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const ctx = c.getContext('2d');
+
+    ctx.fillStyle = '#06080d';
+    ctx.fillRect(0, 0, 512, 512);
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.035)';
+    ctx.lineWidth = 2;
+    const step = 64;
+    for (let i = 0; i <= 512; i += step) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i, 512);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(0, i);
+      ctx.lineTo(512, i);
+      ctx.stroke();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(16, 8);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
   }
 
   _buildFlatSilhouetteGround() {
     const BOUNDARY_X = CONST.ARENA?.BOUNDARY_X || 9.0;
     const BOUNDARY_Z = CONST.ARENA?.BOUNDARY_Z || 3.6;
 
-    // Sleek matte obsidian silhouette floor plane (flush at y=0, no boxy wooden platform)
-    const groundGeo = new THREE.PlaneGeometry(90, 48);
+    const floorTex = this._createDojoFloorTexture();
+    const groundGeo = new THREE.PlaneGeometry(96, 50);
     groundGeo.rotateX(-Math.PI / 2);
     const groundMat = new THREE.MeshStandardMaterial({
-      color: 0x05070a,
-      roughness: 0.78,
-      metalness: 0.18
+      color: 0x090c14,
+      map: floorTex,
+      roughness: 0.68,
+      metalness: 0.25
     });
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.position.set(0, 0, -4);
     ground.receiveShadow = true;
     this.root.add(ground);
 
-    // Horizon edge silhouette lip so floor reads crisp at eye level
-    const horizonGeo = new THREE.PlaneGeometry(90, 3.2);
+    const horizonGeo = new THREE.PlaneGeometry(96, 3.2);
     const horizonMat = new THREE.MeshBasicMaterial({ color: 0x040608, fog: false });
     const horizonLip = new THREE.Mesh(horizonGeo, horizonMat);
     horizonLip.position.set(0, -1.62, 1.5);
     this.root.add(horizonLip);
 
-    // Crisp glowing arena horizon line & rune boundary markers
-    const lineGeo = new THREE.PlaneGeometry(BOUNDARY_X * 2, 0.045);
+    const lineGeo = new THREE.PlaneGeometry(BOUNDARY_X * 2, 0.05);
     lineGeo.rotateX(-Math.PI / 2);
     this.runeLineMat = new THREE.MeshBasicMaterial({
       color: CONST.COLORS?.RUNE_GOLD || 0xffd166,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.6,
       blending: THREE.AdditiveBlending,
       depthWrite: false
     });
@@ -267,27 +323,61 @@ export class ArenaScene {
     backRuneLine.position.set(0, 0.012, -BOUNDARY_Z);
     this.root.add(backRuneLine);
 
-    // Subtle edge pillars / rune markers at left & right duel bounds
     this.runeEdgeGlowMat = new THREE.MeshBasicMaterial({
       color: CONST.COLORS?.RUNE_GOLD || 0xffd166,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.48,
       blending: THREE.AdditiveBlending,
       depthWrite: false
     });
     for (const side of [-1, 1]) {
-      const markerGeo = new THREE.PlaneGeometry(0.12, 0.9);
-      const marker = new THREE.Mesh(markerGeo, this.runeEdgeGlowMat);
-      marker.position.set(side * BOUNDARY_X, 0.45, -1.8);
+      const marker = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 1.05), this.runeEdgeGlowMat);
+      marker.position.set(side * BOUNDARY_X, 0.52, -1.8);
       this.root.add(marker);
+
+      const cap = new THREE.Mesh(new THREE.RingGeometry(0.12, 0.19, 16), this.runeEdgeGlowMat);
+      cap.position.set(side * BOUNDARY_X, 1.18, -1.8);
+      this.root.add(cap);
     }
 
-    // Center floor sigil ring (flat & subtle)
-    const emblemGeo = new THREE.RingGeometry(1.75, 1.88, 48);
+    const emblemGeo = new THREE.RingGeometry(1.65, 1.78, 48);
     emblemGeo.rotateX(-Math.PI / 2);
     this.floorEmblem = new THREE.Mesh(emblemGeo, this.runeLineMat);
     this.floorEmblem.position.set(0, 0.01, 0);
     this.root.add(this.floorEmblem);
+
+    const outerGeo = new THREE.RingGeometry(2.35, 2.42, 6);
+    outerGeo.rotateX(-Math.PI / 2);
+    this.floorEmblemOuter = new THREE.Mesh(outerGeo, this.runeEdgeGlowMat);
+    this.floorEmblemOuter.position.set(0, 0.009, 0);
+    this.root.add(this.floorEmblemOuter);
+  }
+
+  _buildHorizonMist() {
+    const c = document.createElement('canvas');
+    c.width = 16;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    const grad = ctx.createLinearGradient(0, 0, 0, 128);
+    grad.addColorStop(0.0, 'rgba(255,255,255,0)');
+    grad.addColorStop(0.55, 'rgba(255,255,255,0.22)');
+    grad.addColorStop(1.0, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 16, 128);
+
+    const mistTex = new THREE.CanvasTexture(c);
+    this.mistMat = new THREE.MeshBasicMaterial({
+      map: mistTex,
+      color: 0xff9a44,
+      transparent: true,
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false
+    });
+    this._mistMesh = new THREE.Mesh(new THREE.PlaneGeometry(78, 5.5), this.mistMat);
+    this._mistMesh.position.set(0, 1.4, -14.5);
+    this.bgGroup.add(this._mistMesh);
   }
 
   _buildAllThemes() {
@@ -295,7 +385,26 @@ export class ArenaScene {
     const silMid = new THREE.MeshBasicMaterial({ color: 0x0a0d13 });
     const silFar = new THREE.MeshBasicMaterial({ color: 0x121620 });
 
-    // Helper: create pagoda silhouette
+    const makeLantern = (x, z, glowHex = 0xffb35c) => {
+      const g = new THREE.Group();
+      g.position.set(x, 0, z);
+      const stand = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.75, 0.32), silDark);
+      stand.position.y = 0.875;
+      g.add(stand);
+
+      const coreMat = new THREE.MeshBasicMaterial({ color: glowHex });
+      const core = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.28, 0.24), coreMat);
+      core.position.y = 1.92;
+      g.add(core);
+      this._lanternCores.push({ mat: coreMat, baseHex: glowHex, phase: x * 0.8 });
+
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.52, 0.36, 4), silDark);
+      cap.position.y = 2.24;
+      cap.rotation.y = Math.PI / 4;
+      g.add(cap);
+      return g;
+    };
+
     const makePagoda = (x, z, scale = 1, mat = silMid) => {
       const g = new THREE.Group();
       g.position.set(x, 0, z);
@@ -325,7 +434,6 @@ export class ArenaScene {
       return g;
     };
 
-    // Helper: create Torii gate silhouette
     const makeTorii = (x, z, scale = 1, mat = silMid) => {
       const g = new THREE.Group();
       g.position.set(x, 0, z);
@@ -344,7 +452,6 @@ export class ArenaScene {
       return g;
     };
 
-    // Helper: swaying bamboo stalk
     const makeBamboo = (x, z, height, radius, tilt, mat) => {
       const pivot = new THREE.Group();
       pivot.position.set(x, 0, z);
@@ -353,7 +460,6 @@ export class ArenaScene {
       stalk.position.y = height * 0.5;
       pivot.add(stalk);
 
-      // Subtle leaf sprigs
       for (let i = 0; i < 4; i++) {
         const leaf = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.85, 3), mat);
         const side = i % 2 === 0 ? 1 : -1;
@@ -365,7 +471,6 @@ export class ArenaScene {
       return pivot;
     };
 
-    // Helper: distant jagged mountain ridge
     const addMountains = (group, mat, z = -26, count = 7, heightBase = 7) => {
       for (let i = -Math.floor(count / 2); i <= Math.floor(count / 2); i++) {
         const h = heightBase + (Math.abs(i * 1.7) % 5);
@@ -380,12 +485,12 @@ export class ArenaScene {
     const g0 = new THREE.Group();
     const sunDisc = new THREE.Mesh(
       new THREE.CircleGeometry(7.2, 48),
-      new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.72, fog: false, depthWrite: false })
+      new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.75, fog: false, depthWrite: false })
     );
     sunDisc.position.set(0, 5.2, -31);
     g0.add(sunDisc);
     const sunHalo = new THREE.Mesh(
-      new THREE.CircleGeometry(10.8, 48),
+      new THREE.CircleGeometry(11.2, 48),
       new THREE.MeshBasicMaterial({ color: 0xff8c42, transparent: true, opacity: 0.25, fog: false, depthWrite: false })
     );
     sunHalo.position.set(0, 5.2, -31.5);
@@ -393,7 +498,9 @@ export class ArenaScene {
     addMountains(g0, silFar, -27, 7, 6.2);
     g0.add(makePagoda(-11.5, -13, 1.15, silDark));
     g0.add(makePagoda(12.2, -16, 0.95, silMid));
-    for (let s of [-1, 1]) {
+    g0.add(makeLantern(-8.2, -5.2, 0xffc857));
+    g0.add(makeLantern(8.2, -5.2, 0xffc857));
+    for (const s of [-1, 1]) {
       for (let i = 0; i < 6; i++) {
         g0.add(makeBamboo(s * (8.5 + i * 1.25), -8 - (i % 3) * 3.5, 10 + (i % 3) * 2.2, 0.14, s * 0.04, silDark));
       }
@@ -405,13 +512,13 @@ export class ArenaScene {
     const g1 = new THREE.Group();
     const bloodMoon = new THREE.Mesh(
       new THREE.CircleGeometry(7.8, 48),
-      new THREE.MeshBasicMaterial({ color: 0xff1e38, transparent: true, opacity: 0.82, fog: false, depthWrite: false })
+      new THREE.MeshBasicMaterial({ color: 0xff1e38, transparent: true, opacity: 0.84, fog: false, depthWrite: false })
     );
     bloodMoon.position.set(0, 5.8, -31);
     g1.add(bloodMoon);
     const bloodCorona = new THREE.Mesh(
-      new THREE.CircleGeometry(11.5, 48),
-      new THREE.MeshBasicMaterial({ color: 0x9e0b1f, transparent: true, opacity: 0.34, fog: false, depthWrite: false })
+      new THREE.CircleGeometry(11.8, 48),
+      new THREE.MeshBasicMaterial({ color: 0x9e0b1f, transparent: true, opacity: 0.35, fog: false, depthWrite: false })
     );
     bloodCorona.position.set(0, 5.8, -31.4);
     g1.add(bloodCorona);
@@ -419,7 +526,8 @@ export class ArenaScene {
     g1.add(makeTorii(0, -14, 1.35, silMid));
     g1.add(makeTorii(-11.5, -10, 0.95, silDark));
     g1.add(makeTorii(11.5, -10, 0.95, silDark));
-    // Dead twisted trees on flanks
+    g1.add(makeLantern(-7.6, -5.4, 0xff3b5c));
+    g1.add(makeLantern(7.6, -5.4, 0xff3b5c));
     for (const side of [-1, 1]) {
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.42, 6.2, 6), silDark);
       trunk.position.set(side * 12.2, 3.0, -7.5);
@@ -437,15 +545,14 @@ export class ArenaScene {
     const g2 = new THREE.Group();
     const jadeMoon = new THREE.Mesh(
       new THREE.CircleGeometry(6.2, 48),
-      new THREE.MeshBasicMaterial({ color: 0xb8ffea, transparent: true, opacity: 0.55, fog: false, depthWrite: false })
+      new THREE.MeshBasicMaterial({ color: 0xb8ffea, transparent: true, opacity: 0.56, fog: false, depthWrite: false })
     );
     jadeMoon.position.set(-2.5, 6.4, -31);
     g2.add(jadeMoon);
     addMountains(g2, silFar, -28, 6, 5.5);
     g2.add(makePagoda(9.5, -17, 1.05, silMid));
-    // Dense layered bamboo forest
     for (let i = -12; i <= 12; i++) {
-      if (Math.abs(i) < 2) continue; // keep center duel zone airy
+      if (Math.abs(i) < 2) continue;
       const z = -7 - (Math.abs(i * 3) % 12);
       const mat = z < -12 ? silMid : silDark;
       g2.add(makeBamboo(i * 1.45, z, 11 + (Math.abs(i) % 4) * 1.8, 0.13 + (Math.abs(i) % 2) * 0.04, (i % 3 - 1) * 0.04, mat));
@@ -456,8 +563,8 @@ export class ArenaScene {
     // ---- THEME 3: MIDNIGHT STORM TEMPLE ----
     const g3 = new THREE.Group();
     const stormGlow = new THREE.Mesh(
-      new THREE.CircleGeometry(9.0, 40),
-      new THREE.MeshBasicMaterial({ color: 0x6ba6ff, transparent: true, opacity: 0.2, fog: false, depthWrite: false })
+      new THREE.CircleGeometry(9.2, 40),
+      new THREE.MeshBasicMaterial({ color: 0x6ba6ff, transparent: true, opacity: 0.22, fog: false, depthWrite: false })
     );
     stormGlow.position.set(0, 6.5, -31);
     g3.add(stormGlow);
@@ -465,7 +572,8 @@ export class ArenaScene {
     g3.add(makePagoda(0, -18, 1.35, silMid));
     g3.add(makeTorii(-10.5, -11, 1.05, silDark));
     g3.add(makeTorii(10.5, -11, 1.05, silDark));
-    // Stone bridge / temple fence posts in midground
+    g3.add(makeLantern(-8.0, -5.2, 0x4dd2ff));
+    g3.add(makeLantern(8.0, -5.2, 0x4dd2ff));
     for (let i = -7; i <= 7; i++) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.3, 0.32), silDark);
       post.position.set(i * 2.3, 0.65, -6.5);
@@ -481,13 +589,12 @@ export class ArenaScene {
     const g4 = new THREE.Group();
     const roseMoon = new THREE.Mesh(
       new THREE.CircleGeometry(6.8, 48),
-      new THREE.MeshBasicMaterial({ color: 0xffc2dd, transparent: true, opacity: 0.68, fog: false, depthWrite: false })
+      new THREE.MeshBasicMaterial({ color: 0xffc2dd, transparent: true, opacity: 0.7, fog: false, depthWrite: false })
     );
     roseMoon.position.set(2.2, 5.8, -31);
     g4.add(roseMoon);
     addMountains(g4, silFar, -27, 7, 6.4);
     g4.add(makeTorii(-8.5, -14, 1.1, silMid));
-    // Sakura tree silhouettes on left and right
     for (const side of [-1, 1]) {
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.5, 5.4, 6), silDark);
       trunk.position.set(side * 11.2, 2.7, -8.5);
@@ -504,28 +611,14 @@ export class ArenaScene {
         puff.position.set(cx, cy, cz);
         g4.add(puff);
       }
-      // Stone lantern (Toro) silhouette
-      const lanternStand = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.8, 0.35), silDark);
-      lanternStand.position.set(side * 7.4, 0.9, -5.2);
-      g4.add(lanternStand);
-      const lanternCore = new THREE.Mesh(
-        new THREE.BoxGeometry(0.26, 0.26, 0.26),
-        new THREE.MeshBasicMaterial({ color: 0xffb35c })
-      );
-      lanternCore.position.set(side * 7.4, 1.95, -5.2);
-      g4.add(lanternCore);
-      const lanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.5, 0.35, 4), silDark);
-      lanternCap.position.set(side * 7.4, 2.25, -5.2);
-      lanternCap.rotation.y = Math.PI / 4;
-      g4.add(lanternCap);
+      g4.add(makeLantern(side * 7.4, -5.2, 0xffb35c));
     }
     this.bgGroup.add(g4);
     this.themeGroups.push(g4);
   }
 
   _buildAtmosphericParticles() {
-    // Floating embers / fireflies / petals
-    const COUNT = 56;
+    const COUNT = 64;
     const positions = new Float32Array(COUNT * 3);
     for (let i = 0; i < COUNT; i++) {
       const x = (Math.random() - 0.5) * 26;
@@ -553,7 +646,6 @@ export class ArenaScene {
     this._emberPoints = new THREE.Points(geo, mat);
     this.root.add(this._emberPoints);
 
-    // Rain streaks for Midnight Storm Temple theme
     const RAIN_COUNT = 75;
     const rainPos = new Float32Array(RAIN_COUNT * 6);
     for (let i = 0; i < RAIN_COUNT; i++) {
@@ -607,6 +699,7 @@ export class ArenaScene {
     }
 
     this._baseRimIntensity = theme.rimIntensity;
+    this._baseFillIntensity = theme.fillIntensity;
     this._baseHemiIntensity = 0.45;
     this._baseAmbientIntensity = 0.22;
 
@@ -625,6 +718,7 @@ export class ArenaScene {
     }
     if (this.runeLineMat) this.runeLineMat.color.setHex(theme.runeColor);
     if (this.runeEdgeGlowMat) this.runeEdgeGlowMat.color.setHex(theme.runeColor);
+    if (this.mistMat) this.mistMat.color.setHex(theme.mistColor || theme.runeColor);
     if (this._emberPoints) this._emberPoints.material.color.setHex(theme.particleColor);
     if (this._rainLines) this._rainLines.visible = theme.id === 'midnight_storm_temple';
 
@@ -638,21 +732,35 @@ export class ArenaScene {
 
   applySilhouetteBlend(blend) {
     this._silhouetteBlend = THREE.MathUtils.clamp(blend, 0, 1);
-    const b = this._silhouetteBlend;
+    const b = Math.max(this._silhouetteBlend, this._greatDomainBlend);
     const theme = THEMES[this.themeIndex];
 
     if (this.rimLight) {
-      this.rimLight.intensity = this._baseRimIntensity * (1 + b * 0.95);
+      this.rimLight.intensity = this._baseRimIntensity * (1 + b * 1.15);
       this.rimLight.color.setHex(theme.rimColor).lerp(new THREE.Color(0xffd166), b);
     }
+    if (this.backLight) {
+      this.backLight.intensity = this._baseFillIntensity * (1 - b * 0.88);
+    }
     if (this.hemiLight) {
-      this.hemiLight.intensity = this._baseHemiIntensity * (1 - b * 0.72);
+      this.hemiLight.intensity = this._baseHemiIntensity * (1 - b * 0.88);
     }
     if (this.ambientLight) {
-      this.ambientLight.intensity = this._baseAmbientIntensity * (1 - b * 0.82);
+      this.ambientLight.intensity = this._baseAmbientIntensity * (1 - b * 0.92);
     }
     if (this.skyBackdrop) {
-      this.skyBackdrop.material.color.setHex(0xffffff).lerp(new THREE.Color(0x160b24), b * 0.9);
+      this.skyBackdrop.material.color.setHex(0xffffff).lerp(new THREE.Color(0x070312), b * 0.96);
+    }
+    if (this.scene?.fog) {
+      this.scene.fog.color.setHex(theme.fogColor).lerp(new THREE.Color(0x04010a), b * 0.94);
+      this.scene.fog.density = theme.fogDensity * (1 + b * 0.45);
+    }
+    if (this.mistMat) {
+      this.mistMat.opacity = 0.45 * (1 - b * 0.65);
+    }
+    if (this.runeLineMat) {
+      this.runeLineMat.color.setHex(theme.runeColor).lerp(new THREE.Color(0xc77dff), b * 0.75);
+      this.runeLineMat.opacity = 0.6 + b * 0.35;
     }
   }
 
@@ -660,18 +768,34 @@ export class ArenaScene {
     this._t += rawDt;
     const theme = THEMES[this.themeIndex];
 
+    if (Math.abs(this._greatDomainTarget - this._greatDomainBlend) > 0.002) {
+      this._greatDomainBlend += (this._greatDomainTarget - this._greatDomainBlend) * Math.min(1, rawDt * 8.5);
+      this.applySilhouetteBlend(this._silhouetteBlend);
+    }
+
     if (this.floorEmblem) {
       this.floorEmblem.rotation.z += rawDt * 0.22;
     }
+    if (this.floorEmblemOuter) {
+      this.floorEmblemOuter.rotation.z -= rawDt * 0.14;
+    }
 
-    // Gentle bamboo sway
+    if (this._mistMesh) {
+      this._mistMesh.position.x = Math.sin(this._t * 0.18) * 3.5;
+    }
+
+    for (let i = 0; i < this._lanternCores.length; i++) {
+      const l = this._lanternCores[i];
+      const pulse = 0.85 + Math.sin(this._t * 5.2 + l.phase) * 0.15;
+      l.mat.color.setHex(l.baseHex).multiplyScalar(pulse);
+    }
+
     for (let i = 0; i < this._swayItems.length; i++) {
       const s = this._swayItems[i];
       if (!s.obj.parent?.visible) continue;
       s.obj.rotation.z = s.baseRot + Math.sin(this._t * 1.35 + s.phase) * 0.032;
     }
 
-    // Storm lightning pulse in Midnight Storm Temple
     if (theme.id === 'midnight_storm_temple') {
       this._lightningTimer -= rawDt;
       if (this._lightningTimer <= 0) {
@@ -682,17 +806,16 @@ export class ArenaScene {
     if (this._lightningFlash > 0) {
       this._lightningFlash = Math.max(0, this._lightningFlash - rawDt * 4.8);
     }
-
     if (this._rimFlash > 0) {
       this._rimFlash = Math.max(0, this._rimFlash - rawDt * 3.5);
     }
 
     if (this.rimLight) {
-      const base = this._baseRimIntensity * (1 + this._silhouetteBlend * 0.95);
+      const b = Math.max(this._silhouetteBlend, this._greatDomainBlend);
+      const base = this._baseRimIntensity * (1 + b * 1.15);
       this.rimLight.intensity = base + this._rimFlash * 2.4 + this._lightningFlash * 3.2;
     }
 
-    // Rising embers / drifting petals / fireflies
     if (this._emberPoints) {
       const isSakura = theme.id === 'sacred_sakura_twilight';
       const attr = this._emberPoints.geometry.attributes.position;
@@ -714,7 +837,6 @@ export class ArenaScene {
       attr.needsUpdate = true;
     }
 
-    // Falling rain streaks
     if (this._rainLines && this._rainLines.visible) {
       const attr = this._rainLines.geometry.attributes.position;
       const arr = attr.array;

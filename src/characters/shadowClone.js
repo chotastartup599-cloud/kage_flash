@@ -1,14 +1,14 @@
 // KAGE FLASH — Shadow Clone Manager (Strict Max 2)
-// Spawns up to 2 Shadow Clones using SkeletonUtils.clone (from three/addons/utils/SkeletonUtils.js)
-// styled with a translucent glowing cyan/purple chakra silhouette shader.
-// Clones flank enemies, dash in with synchronized mirror attacks, and support double-tap SHD Kawarimi swap.
+// Clean SkeletonUtils-backed clones via FighterRig (no redundant _ensureMixamoClone leak),
+// translucent glowing cyan/purple chakra shader, synchronized mirror strikes,
+// and single-cost double-tap SHD Kawarimi swap.
 
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { CONST } from '../core/constants.js';
 import { bus } from '../core/eventBus.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
-import { FighterRig, loadSharedMixamoAssets } from './fighterRig.js';
+import { FighterRig } from './fighterRig.js';
 import { AnimationMixer } from './animationMixer.js';
 
 const MAX_CLONES = 2;
@@ -66,6 +66,7 @@ class CloneUnit {
     this.alive = true;
     this.isEnemy = false;
     this.isPlayer = true;
+    this.id = `shadow_clone_${index}_${Math.floor(Math.random() * 10000)}`;
     this.life = CLONE_LIFE;
     this.attackCd = 0.45;
     this.target = null;
@@ -84,28 +85,11 @@ class CloneUnit {
     this.anim = new AnimationMixer(this.rig);
     this.anim.play('idle', { force: true });
 
-    // Apply glowing cyan/purple chakra shader to initial meshes AND cloned Mixamo FBX once ready
     this._applyChakraLook();
     this.rig.onFBXReady(() => this._applyChakraLook());
-    this._ensureMixamoClone();
 
     scene.add(this.root);
     this._time = 0;
-  }
-
-  async _ensureMixamoClone() {
-    if (this.rig.fbxReady || !this.alive) return;
-    const assets = await loadSharedMixamoAssets();
-    if (!assets?.base || this.rig.fbxReady || !this.alive) return;
-    const cloneScene = SkeletonUtils.clone(assets.base);
-    cloneScene.traverse((o) => {
-      if (o.isMesh) {
-        o.frustumCulled = false;
-        o.material = this.chakraMat;
-      }
-    });
-    // FighterRig._initMixamoFBX handles binding if not ready yet; keep chakra look synced
-    this._applyChakraLook();
   }
 
   _applyChakraLook() {
@@ -124,14 +108,13 @@ class CloneUnit {
 
   takeMirrorSlash(target, elementId, damage, moveType = 'slash') {
     if (!this.alive || !target || target.alive === false) return;
-    if (!!target.isEnemy === !!this.isEnemy) return; // Never hit self or allies
+    if (!!target.isEnemy === !!this.isEnemy) return;
 
     const tp = target.position || { x: 0, z: 0 };
     const dx = tp.x - this.position.x;
     const dz = (tp.z || 0) - (this.position.z || 0);
     const dir = Math.sign(dx) || 1;
 
-    // Dash in smoothly toward target before mirror strike
     const desiredX = tp.x - dir * 1.45;
     this.position.x = THREE.MathUtils.lerp(
       this.position.x,
@@ -141,9 +124,10 @@ class CloneUnit {
     this.root.rotation.y = dx >= 0 ? 0 : Math.PI;
     this._dashLock = 0.28;
 
-    const animKey = moveType === 'kick_high' ? 'kick_high' : (moveType === 'kick_low' ? 'kick_low' : 'slash');
+    const animKey = moveType === 'kick_high' ? 'kick_high' : (moveType === 'kick_low' ? 'kick_low' : 'sword_combo');
+    this.rig.playFBXClip?.(animKey, { timeScale: 1.65, fade: 0.08, lock: true });
     this.anim.play(animKey, { force: true, lock: true, timeScale: 1.65, fade: 0.08 });
-    this.rig.spawnAfterimage?.(0x9b5de5);
+    this.rig.dashGhost?.(0x9b5de5);
 
     const hitPos = new THREE.Vector3(tp.x, animKey === 'kick_low' ? 0.35 : 1.4, tp.z || 0);
     bus.emit('slash:spawn', {
@@ -196,7 +180,6 @@ class CloneUnit {
       this.chakraMat.uniforms.uOpacity.value = Math.max(0, this.life / 0.65) * 0.75;
     }
 
-    // Pick nearest valid enemy target
     if (!this.target || this.target.alive === false) {
       let best = null;
       let bd = Infinity;
@@ -220,9 +203,7 @@ class CloneUnit {
       const dirX = dx >= 0 ? 1 : -1;
 
       this.phase += dt * 1.6;
-      // Flank on opposite side of the target from player when possible
-      const flankDir = this.side;
-      const desiredX = tp.x + flankDir * 1.75;
+      const desiredX = tp.x + this.side * 1.75;
       const desiredZ = (tp.z || 0) + Math.sin(this.phase) * 0.85 * this.side;
 
       if (this._dashLock <= 0) {
@@ -236,7 +217,6 @@ class CloneUnit {
         }
       }
 
-      // Keep side-profile facing aligned with FighterRig modelGroup rotation
       this.root.rotation.y = dirX >= 0 ? 0 : Math.PI;
 
       if (this.attackCd <= 0 && dist < 3.4) {
@@ -275,6 +255,7 @@ export class ShadowCloneManager {
     this.elementId = 'tejas';
     this.playerRef = null;
     this.enemiesRef = [];
+    this._lastSpawnTimestamp = 0;
     this._unsubs = [];
 
     this._bindEvents();
@@ -299,15 +280,9 @@ export class ShadowCloneManager {
     this._unsubs.push(bus.on(E.MATCH_END, () => this.clearAll()));
   }
 
-  _onCloneRequest(d) {
-    if (this.cooldown > 0) return;
-    if (this.clones.length >= MAX_CLONES) return;
-    if (!this._spendCloneEnergy()) return;
-
-    const basePos = d?.position || this.playerRef?.position || { x: 0, z: 0 };
-    const toSpawn = MAX_CLONES - this.clones.length;
-
-    for (let i = 0; i < toSpawn; i++) {
+  _spawnCloneUnits(basePos, count = MAX_CLONES) {
+    for (let i = 0; i < count; i++) {
+      if (this.clones.length >= MAX_CLONES) break;
       const idx = this.clones.length;
       const side = idx % 2 === 0 ? 1 : -1;
       const spawnPos = new THREE.Vector3(
@@ -322,18 +297,27 @@ export class ShadowCloneManager {
       const unit = new CloneUnit(this.scene, spawnPos, this.elementHex, idx);
       this.clones.push(unit);
     }
+  }
 
+  _onCloneRequest(d) {
+    if (this.cooldown > 0) return;
+    if (this.clones.length >= MAX_CLONES) return;
+    if (!this._spendEnergy(COMBAT_BALANCE.ENERGY.COSTS.SHADOW_CLONE, 'shadow_clone')) return;
+
+    const basePos = d?.position || this.playerRef?.position || { x: 0, z: 0 };
+    this._spawnCloneUnits(basePos, MAX_CLONES - this.clones.length);
+    this._lastSpawnTimestamp = performance.now();
     this.cooldown = 1.4;
+
     bus.emit(CONST.EVENTS.CLONE_SPAWN, { count: this.clones.length, element: this.elementId });
     bus.emit(CONST.EVENTS.SFX || 'sfx:play', { id: 'clone_spawn' });
   }
 
-  _spendCloneEnergy() {
-    const cost = COMBAT_BALANCE.ENERGY.COSTS.SHADOW_CLONE;
+  _spendEnergy(amount, reason) {
     let allowed = false;
     bus.emit('energy:spend_request', {
-      amount: cost,
-      reason: 'shadow_clone',
+      amount,
+      reason,
       onResult: (ok) => { allowed = ok; }
     });
     return allowed;
@@ -341,33 +325,38 @@ export class ShadowCloneManager {
 
   kawarimiSwap() {
     if (!this.playerRef) return false;
-    if (this.clones.length === 0) {
-      // If double-tap happened without an active clone, spawn clones first if energy allows
-      this._onCloneRequest({ position: this.playerRef.position });
-      if (this.clones.length === 0) return false;
-    }
+    const now = performance.now();
+    const justSpawnedFromTap1 = (now - this._lastSpawnTimestamp) <= 350;
 
-    let allowed = false;
-    const cost = COMBAT_BALANCE.ENERGY.COSTS.KAWARIMI_SWAP;
-    bus.emit('energy:spend_request', {
-      amount: cost,
-      reason: 'kawarimi',
-      onResult: (ok) => { allowed = ok; }
-    });
-    if (!allowed) return false;
+    if (this.clones.length === 0) {
+      // Single-cost Kawarimi decoy spawn + swap when starting from 0 clones
+      const cost = COMBAT_BALANCE.ENERGY.COSTS.KAWARIMI_SWAP;
+      if (!this._spendEnergy(cost, 'kawarimi')) return false;
+      this._spawnCloneUnits(this.playerRef.position, 1);
+      if (this.clones.length === 0) return false;
+    } else if (!justSpawnedFromTap1) {
+      // Only spend Kawarimi energy if clones weren't just spawned 280ms ago by Tap 1
+      const cost = COMBAT_BALANCE.ENERGY.COSTS.KAWARIMI_SWAP;
+      if (!this._spendEnergy(cost, 'kawarimi')) return false;
+    }
 
     const clone = this.clones[0];
     const pPos = this.playerRef.position.clone();
     const cPos = clone.position.clone();
 
-    // Smoke puff VFX at both swap coordinates
     bus.emit('particle:burst', { position: pPos.clone().setY(1.1), color: 0xd8e2ec, count: 22, speed: 5.2 });
     bus.emit('particle:burst', { position: cPos.clone().setY(1.1), color: 0x9b5de5, count: 18, speed: 4.8 });
-    this.playerRef.rig?.spawnAfterimage?.(0x00e5ff);
+    this.playerRef.rig?.dashGhost?.(0x00e5ff);
 
     this.playerRef.position.copy(cPos);
     clone.position.copy(pPos);
     this.playerRef.iFrames = Math.max(this.playerRef.iFrames || 0, 0.5);
+
+    if (this.playerRef.target?.position) {
+      const dx = this.playerRef.target.position.x - this.playerRef.position.x;
+      this.playerRef.facing = dx >= 0 ? 1 : -1;
+      clone.root.rotation.y = (this.playerRef.target.position.x - clone.position.x) >= 0 ? 0 : Math.PI;
+    }
 
     bus.emit(CONST.EVENTS.CLONE_SWAP, {
       playerFrom: pPos,
@@ -389,7 +378,8 @@ export class ShadowCloneManager {
   _onGreatStart() {
     if (!this.clones.length) return;
     for (const c of this.clones) {
-      c.anim.play('slash', { force: true, lock: true, timeScale: 1.65 });
+      c.rig.playFBXClip?.('sword_combo', { timeScale: 1.65, fade: 0.08, lock: true });
+      c.anim.play('sword_combo', { force: true, lock: true, timeScale: 1.65 });
     }
   }
 
@@ -410,6 +400,7 @@ export class ShadowCloneManager {
     for (const c of this.clones) c.dispose();
     this.clones.length = 0;
     this.cooldown = 0;
+    this._lastSpawnTimestamp = 0;
   }
 
   dispose() {

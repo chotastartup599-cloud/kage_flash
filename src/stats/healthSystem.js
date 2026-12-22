@@ -1,12 +1,16 @@
-// KAGE FLASH — Health System (Anti-Self-Damage Guard, Ghost Damage Trail, KO & Round Restore)
-// Strictly enforces attacker.isEnemy !== target.isEnemy && attacker.id !== target.id in takeDamage().
-// Removes boring red body flash in favor of Mixamo hit reactions & ink-slash impact FX.
+// KAGE FLASH — 2400 HP Long-Match Health System (3600 HP Sovereign Boss)
+// Supports Infinite Survival wave HP preservation, +35% HP wave clear heal,
+// and strict anti-self-damage (attacker.isEnemy !== target.isEnemy && attacker.id !== target.id).
 
 import { CONST } from '../core/constants.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
 import { FORM_STATS } from '../config/formStats.js';
 import { bus } from '../core/eventBus.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
+
+const NORMAL_MAX_HP = 2400;
+const BOSS_MAX_HP = 3600;
+const GLOBAL_DMG_SCALE = 0.78;
 
 export class HealthSystem {
   constructor() {
@@ -39,16 +43,19 @@ export class HealthSystem {
     }));
   }
 
-  attachEntities(player, enemies) {
+  attachEntities(player, enemies, opts = {}) {
     this.player = player;
     this.enemies = enemies || [];
     if (this.player) {
       this.player.id = this.player.id || 'player_1';
       this.player.isEnemy = false;
       this.player.isPlayer = true;
-      this.player.maxHp = COMBAT_BALANCE.HEALTH.MAX_HP;
-      this.player.hp = this.player.maxHp;
-      this.player.ghostHp = this.player.hp;
+      this.player.maxHp = NORMAL_MAX_HP;
+      if (!opts.preservePlayerHp) {
+        this.player.hp = NORMAL_MAX_HP;
+        this.player.ghostHp = NORMAL_MAX_HP;
+        this.player._lowHpBoostGiven = false;
+      }
       this.player._ghostDelay = 0;
       this.player.alive = true;
     }
@@ -58,12 +65,22 @@ export class HealthSystem {
       e.id = e.id || `enemy_${i}`;
       e.isEnemy = true;
       e.isPlayer = false;
-      e.maxHp = e.maxHp || COMBAT_BALANCE.HEALTH.HP_1V2_ENEMY;
+      e.maxHp = e.maxHp || (e.isBoss ? BOSS_MAX_HP : NORMAL_MAX_HP);
       e.hp = e.maxHp;
       e.ghostHp = e.hp;
       e._ghostDelay = 0;
       e.alive = true;
     }
+  }
+
+  healPlayerPct(pct = 0.35) {
+    const p = this.player;
+    if (!p || p.alive === false) return 0;
+    const heal = Math.round((p.maxHp || NORMAL_MAX_HP) * pct);
+    p.hp = Math.min(p.maxHp || NORMAL_MAX_HP, p.hp + heal);
+    p.ghostHp = Math.max(p.ghostHp || p.hp, p.hp);
+    bus.emit('particle:burst', { position: p.position.clone().setY(1.1), color: 0x38f2b8, count: 24, speed: 4.5 });
+    return heal;
   }
 
   _isValidFactionHit(attacker, target) {
@@ -77,7 +94,6 @@ export class HealthSystem {
     return true;
   }
 
-  // Unified damage entry point with strict anti-self-hit enforcement
   takeDamage(target, opts = {}) {
     if (!target || target.alive === false) return 0;
     if (!this._isValidFactionHit(opts.attacker, target)) return 0;
@@ -99,12 +115,12 @@ export class HealthSystem {
     if (!this._isValidFactionHit(attacker, p)) return 0;
     if (p.iFrames > 0) return 0;
 
-    let dmg = amount;
+    let dmg = amount * GLOBAL_DMG_SCALE;
     if (isChip) dmg = this._applyChipResist(dmg);
     if (p.blocking && !isChip) dmg *= 0.25;
 
     const isDojo = stateMachine.is(STATES.DOJO);
-    p.hp = isDojo ? p.maxHp : Math.max(0, p.hp - dmg);
+    p.hp = isDojo ? Math.max(1, p.hp - dmg) : Math.max(0, p.hp - dmg);
     p._ghostDelay = COMBAT_BALANCE.HEALTH.GHOST_TRAIL_DELAY;
     p.hitStun = heavy ? 0.38 : 0.16;
     p.iFrames = Math.max(p.iFrames || 0, 0.12);
@@ -141,7 +157,7 @@ export class HealthSystem {
     if (e.iFrames > 0) return 0;
     if (e.superArmor && !heavy) return 0;
 
-    let dmg = amount;
+    let dmg = amount * GLOBAL_DMG_SCALE;
     if (isChip) dmg *= 0.8;
 
     const isDojo = stateMachine.is(STATES.DOJO);
@@ -171,22 +187,25 @@ export class HealthSystem {
     bus.emit(CONST.EVENTS.SFX, { id: heavy ? 'heavy_hit' : 'hit' });
 
     if (crit) {
-      bus.emit('hitstop:request', { duration: COMBAT_BALANCE.HIT_STOP.NORMAL_DURATION * 2, scale: 0.08 });
+      bus.emit('hitstop:request', { duration: COMBAT_BALANCE.HIT_STOP.NORMAL_DURATION * 1.5, scale: 0.14 });
     } else if (heavy) {
-      bus.emit('hitstop:request', { duration: COMBAT_BALANCE.HIT_STOP.NORMAL_DURATION, scale: 0.08 });
+      bus.emit('hitstop:request', { duration: COMBAT_BALANCE.HIT_STOP.NORMAL_DURATION, scale: 0.14 });
     }
 
     if (!isDojo && e.hp <= 0) {
       e.alive = false;
       bus.emit('enemy:ko', { enemy: e, element });
-      this._checkAllEnemiesKO();
+      // Support damageable Survival Shadow Clones without ending main wave
+      if (!e.isClone) {
+        this._checkAllEnemiesKO();
+      }
     }
     return dmg;
   }
 
   _checkAllEnemiesKO() {
     if (stateMachine.is(STATES.DOJO)) return;
-    const anyAlive = this.enemies.some((e) => e && e.alive !== false);
+    const anyAlive = this.enemies.some((e) => e && !e.isClone && e.alive !== false);
     if (!anyAlive) {
       bus.emit('enemy:all_ko', {});
     }

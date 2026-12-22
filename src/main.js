@@ -1,6 +1,6 @@
-// KAGE FLASH — Final Bootstrap & Assembly
-// Threshold = 0.90, Intensity = 0.65 selective BloomEffect (Zero Whiteout),
-// await loadSharedMixamoAssets() before splash removal, and mobileUI.css integration.
+// KAGE FLASH — Final Bootstrap & Assembly (2400 HP / 3600 Boss, Chakra Wheel, C1-C3 Quick-Switch, Infinite Survival)
+// BloomEffect (threshold 0.90, strength 0.65), distance-checked enemy ranged/copied hits,
+// Dojo Infinite HP/Energy toggle respected, await loadSharedMixamoAssets(), and mobileUI.css import.
 
 import * as THREE from 'three';
 import { EffectComposer, RenderPass, EffectPass, BloomEffect } from 'postprocessing';
@@ -92,7 +92,6 @@ function setupBannerToast() {
 
   bus.on('banner:show', ({ title, sub, ms = 1400 } = {}) => {
     if (!bLayer || !title) return;
-    // Keep only latest compact banner so fighters stay 100% clear
     bLayer.innerHTML = '';
     const el = document.createElement('div');
     el.className = 'kf-banner';
@@ -118,7 +117,6 @@ async function boot() {
 
   setupBannerToast();
 
-  // 1. Renderer, Scene, Camera, Zero-Whiteout Selective Bloom Composer
   const renderer = new THREE.WebGLRenderer({
     antialias: false,
     powerPreference: 'high-performance',
@@ -148,7 +146,6 @@ async function boot() {
   });
   composer.addPass(new RenderPass(scene, camera));
 
-  // Threshold = 0.90, Intensity = 0.65 prevents glowing chakra from washing out the screen into white
   const bloomEffect = new BloomEffect({
     intensity: 0.65,
     luminanceThreshold: 0.90,
@@ -158,7 +155,6 @@ async function boot() {
   composer.addPass(new EffectPass(camera, bloomEffect));
   composer.setSize(window.innerWidth, window.innerHeight);
 
-  // 2. Init Core Scene & Systems
   inputManager.init();
   soundManager.init();
   cameraShake.init();
@@ -189,8 +185,8 @@ async function boot() {
   scrollRulebookUI.init(document.body);
   victoryScreen.init(document.body);
 
-  // 3. Player & Clone Manager
   const player = new PlayerController(scene);
+  rasenganFX.attachPlayer(player);
   player.loadGLBModel?.('/models/fighter.glb').catch(() => {});
 
   const cloneManager = new ShadowCloneManager(scene);
@@ -213,8 +209,7 @@ async function boot() {
     getTarget: () => player.target || enemyBrain.getAlive()[0] || null
   };
 
-  // 4. Init independent content modules
-  elementManager.init();
+  elementManager.init(moveCtx);
   meleeCombos.init(moveCtx);
   bladeCombos.init(moveCtx);
   kunaiTeleport.init(moveCtx);
@@ -237,7 +232,16 @@ async function boot() {
   comboExecutor.init(moveCtx);
   clashStruggle.init(moveCtx);
 
-  // 5. Connect element:changed to local state + player + HUD
+  // Sync HUD [ C1 | C2 | C3 ] quick-switcher with comboExecutor safely
+  bus.on('combo:select_preset', ({ index } = {}) => {
+    if (index === undefined) return;
+    if (typeof comboExecutor.setPreset === 'function') comboExecutor.setPreset(index);
+    else if (typeof comboExecutor.selectPreset === 'function') comboExecutor.selectPreset(index);
+    else if ('activePresetIndex' in comboExecutor) comboExecutor.activePresetIndex = index;
+    else if ('activePreset' in comboExecutor) comboExecutor.activePreset = index;
+    else if ('presetIndex' in comboExecutor) comboExecutor.presetIndex = index;
+  });
+
   bus.on('element:changed', (d) => {
     if (!d) return;
     activeElementId = d.id || 'tejas';
@@ -252,7 +256,6 @@ async function boot() {
     reason: 'boot'
   });
 
-  // 6. Block state bridge + enemy refs sync
   let lastBlocking = false;
   bus.on('loop:tick', () => {
     if (player && player.blocking !== lastBlocking) {
@@ -265,11 +268,22 @@ async function boot() {
     cloneManager.attachRefs(player, alive);
   });
 
-  // 7. Match / Ladder / Dojo lifecycle handlers
   let currentMode = '1v1';
   let currentStageNum = null;
+  let dojoInfiniteEnabled = true;
+  let survivalWave = 1;
+  let survivalKills = 0;
+  let survivalNextTimeout = null;
+
+  function clearSurvivalTimers() {
+    if (survivalNextTimeout) {
+      clearTimeout(survivalNextTimeout);
+      survivalNextTimeout = null;
+    }
+  }
 
   function clearArenaEntities() {
+    clearSurvivalTimers();
     enemyBrain.clearAll();
     cloneManager.clearAll();
     arenaDecals.clear();
@@ -287,13 +301,21 @@ async function boot() {
     formManager._forceForm('basic');
 
     const is1v2 = mode === '1v2';
-    const enemyIds = stageConfig?.enemies || (is1v2 ? ['shadow_guard_a', 'shadow_guard_b'] : ['dojo_disciple']);
-    const hpList = stageConfig?.enemyHp || (is1v2 ? [650, 650] : [1000]);
+    const isBossMode = mode === 'boss';
+    const enemyIds = stageConfig?.enemies || (
+      isBossMode
+        ? ['boss_sovereign']
+        : (is1v2 ? ['shadow_guard_a', 'shadow_guard_b'] : ['dojo_disciple'])
+    );
+    const hpList = stageConfig?.enemyHp || (
+      isBossMode ? [3600] : (is1v2 ? [2400, 2400] : [2400])
+    );
 
     enemyIds.forEach((defId, i) => {
       const startX = enemyIds.length === 1 ? CONST.ARENA.ENEMY_START_X : (i === 0 ? 3.6 : 6.0);
       const opts = {
-        maxHp: hpList[i] || (is1v2 ? 650 : 1000),
+        maxHp: hpList[i] || (isBossMode ? 3600 : 2400),
+        isBoss: isBossMode || String(defId).includes('boss'),
         z: i === 0 ? 0 : 1.8,
         role: i === 0 ? 'attacker' : 'flanker'
       };
@@ -314,12 +336,110 @@ async function boot() {
     });
   }
 
+  function startSurvivalWave(wave, isFirstWave = false) {
+    clearSurvivalTimers();
+    enemyBrain.spawnSurvivalWave(wave);
+    const allEntities = [...enemyBrain.entities, ...enemyBrain.enemyClones];
+
+    player.setEnemies(allEntities);
+    healthSystem.attachEntities(player, allEntities, { preservePlayerHp: !isFirstWave });
+    cloneManager.attachRefs(player, allEntities);
+    cameraRig.setEntities(player, allEntities);
+    formManager.attachPlayer(player);
+    moveCtx.enemies = allEntities;
+
+    if (isFirstWave) {
+      player.reset(CONST.ARENA.PLAYER_START_X);
+      energySystem.reset();
+    } else {
+      healthSystem.healPlayerPct(0.35);
+      energySystem.gain(100, 'survival_wave_clear');
+      if (wave === 2 && awakeningSystem.formIndex < 1) {
+        bus.emit('dojo:set_form', { formId: 'advanced' });
+      } else if (wave >= 4 && awakeningSystem.formIndex < 2) {
+        bus.emit('dojo:set_form', { formId: 'ultimate' });
+      }
+    }
+
+    const cloneCount = wave >= 3 ? Math.min(wave - 2, 3) : 0;
+    const sub = cloneCount > 0
+      ? `WARNING: ${cloneCount} DARK-CRIMSON CLONE${cloneCount > 1 ? 'S' : ''}!`
+      : 'ENDLESS SHINOBI WAVES';
+
+    bus.emit('survival:wave_start', { wave, kills: survivalKills });
+    bus.emit('banner:show', { title: `WAVE ${wave}`, sub, ms: 1350 });
+    bus.emit('sfx:play', { id: 'round_start' });
+  }
+
   bus.on('game:start_match', ({ mode = '1v1' } = {}) => {
     currentMode = mode;
     currentStageNum = null;
     setupMatchEntities(mode);
     stateMachine.set(STATES.PLAYING, { startMatch: true, mode }, true);
     matchRules.startMatch(mode);
+    bus.emit('sfx:play', { id: 'round_start' });
+  });
+
+  bus.on('game:start_survival', () => {
+    clearArenaEntities();
+    currentMode = 'survival';
+    currentStageNum = null;
+    survivalWave = 1;
+    survivalKills = 0;
+
+    awakeningSystem.resetForMatch();
+    formManager._forceForm('basic');
+
+    // Suspend Best-of-3 matchRules during Infinite Survival
+    matchRules.resetAll();
+    matchRules.mode = 'survival';
+    matchRules.matchEnded = true;
+    matchRules.roundActive = false;
+
+    stateMachine.set(STATES.PLAYING, { startMatch: false, mode: 'survival' }, true);
+    arenaScene.setRandomTheme();
+    startSurvivalWave(1, true);
+  });
+
+  bus.on('enemy:all_ko', () => {
+    if (currentMode !== 'survival' || !stateMachine.is(STATES.PLAYING)) return;
+    survivalKills += 1;
+    bus.emit('survival:stats_update', { wave: survivalWave, kills: survivalKills });
+    bus.emit('banner:show', {
+      title: `WAVE ${survivalWave} CLEARED!`,
+      sub: '+35% HP & FULL ENERGY',
+      ms: 1200
+    });
+    const nextWave = survivalWave + 1;
+    survivalNextTimeout = setTimeout(() => {
+      if (currentMode !== 'survival' || stateMachine.current === STATES.TITLE) return;
+      survivalWave = nextWave;
+      arenaScene.setRandomTheme();
+      startSurvivalWave(survivalWave, false);
+    }, 1350);
+  });
+
+  bus.on('player:ko', () => {
+    if (currentMode !== 'survival') return;
+    clearSurvivalTimers();
+    setTimeout(() => {
+      if (currentMode !== 'survival') return;
+      bus.emit(CONST.EVENTS.MATCH_END, {
+        winner: 'enemy',
+        mode: 'survival',
+        wave: survivalWave,
+        kills: survivalKills,
+        roundWins: { player: survivalKills, enemy: 1 }
+      });
+    }, 2400);
+  });
+
+  bus.on('game:start_boss', () => {
+    currentMode = 'boss';
+    currentStageNum = 6;
+    setupMatchEntities('boss');
+    stateMachine.set(STATES.PLAYING, { startMatch: true, mode: 'boss', stage: 6 }, true);
+    matchRules.startMatch('boss', { stage: 6 });
     bus.emit('sfx:play', { id: 'round_start' });
   });
 
@@ -334,12 +454,15 @@ async function boot() {
   });
 
   bus.on('game:rematch', () => {
-    if (currentStageNum) bus.emit('game:start_ladder_stage', { stage: currentStageNum });
+    if (currentMode === 'survival') bus.emit('game:start_survival');
+    else if (currentMode === 'boss') bus.emit('game:start_boss');
+    else if (currentStageNum) bus.emit('game:start_ladder_stage', { stage: currentStageNum });
     else bus.emit('game:start_match', { mode: currentMode });
   });
 
   bus.on('game:to_menu', () => {
     clearArenaEntities();
+    currentMode = '1v1';
     stateMachine.set(STATES.TITLE, null, true);
     titleScreen.show();
   });
@@ -348,7 +471,7 @@ async function boot() {
     clearArenaEntities();
     currentMode = 'dojo';
     awakeningSystem.resetForMatch();
-    enemyBrain.spawn('dojo_disciple', CONST.ARENA.ENEMY_START_X, { maxHp: 1000 });
+    enemyBrain.spawn('dojo_disciple', CONST.ARENA.ENEMY_START_X, { maxHp: 2400 });
     const entities = enemyBrain.entities;
     player.setEnemies(entities);
     healthSystem.attachEntities(player, entities);
@@ -375,13 +498,13 @@ async function boot() {
   });
 
   bus.on('dojo:infinite_toggle', ({ enabled }) => {
-    bus.emit('dojo:infinite_flag', { enabled });
+    dojoInfiniteEnabled = !!enabled;
+    bus.emit('dojo:infinite_flag', { enabled: dojoInfiniteEnabled });
   });
 
-  // 8. Copy-Ninja Memory Tracking
   bus.on('player:melee_hit', (d) => {
     if (d?.type) copyNinjaMemory.learnMove(d.type);
-    if (d?.type === 'air_kick') copyNinjaMemory.recordAction('air_attack');
+    if (d?.type === 'air_kick' || d?.type === 'flying_kick') copyNinjaMemory.recordAction('air_attack');
     else copyNinjaMemory.recordAction('attack');
   });
   bus.on('great:step', (d) => {
@@ -397,22 +520,13 @@ async function boot() {
     copyNinjaMemory.recordAction('teleport');
   });
 
-  let lastElementPress = 0;
-  bus.on('ui:click', (act) => {
-    if (act === 'element') {
-      const now = performance.now();
-      if (now - lastElementPress <= 320) {
-        bus.emit('player:element_cast_request');
-      }
-      lastElementPress = now;
-    }
-  });
-
   bus.on('enemy:signature_cast', ({ enemy, abilityId }) => {
     if (!enemy) return;
+    const dist = Math.hypot(player.position.x - enemy.position.x, (player.position.z || 0) - (enemy.position.z || 0));
+    const dodging = player.iFrames > 0 || !player.grounded;
     bus.emit('banner:show', { title: enemy.name.toUpperCase(), sub: `CASTS ${abilityId.toUpperCase()}`, ms: 900 });
     const block = registry.get('blocks', abilityId) || registry.get('animals', abilityId);
-    if (block) {
+    if (block && dist <= 3.8 && !dodging) {
       const dmg = (block.damage || 40) * 0.85;
       healthSystem.takeDamage(player, {
         attacker: enemy,
@@ -432,6 +546,9 @@ async function boot() {
 
   bus.on('enemy:copied_attack', ({ enemy }) => {
     if (!enemy) return;
+    const dist = Math.hypot(player.position.x - enemy.position.x, (player.position.z || 0) - (enemy.position.z || 0));
+    if (dist > 3.8 || player.iFrames > 0) return;
+
     healthSystem.takeDamage(player, { attacker: enemy, amount: 34, source: 'enemy_copied', heavy: true });
     bus.emit('slash:spawn', {
       position: player.position.clone().setY(1.2),
@@ -445,7 +562,12 @@ async function boot() {
   });
 
   bus.on('enemy:ranged_attack', ({ enemy, damage }) => {
-    healthSystem.takeDamage(player, { attacker: enemy || null, amount: damage * 0.6, source: 'enemy_ranged', isChip: false });
+    if (!enemy) return;
+    const dist = Math.hypot(player.position.x - enemy.position.x, (player.position.z || 0) - (enemy.position.z || 0));
+    const dodging = player.iFrames > 0 || !player.grounded;
+    if (dist > 3.8 || dodging) return;
+
+    healthSystem.takeDamage(player, { attacker: enemy, amount: damage * 0.6, source: 'enemy_ranged', isChip: false });
     bus.emit('sfx:play', { id: 'hit' });
   });
 
@@ -462,9 +584,12 @@ async function boot() {
     }
   });
 
-  // 9. Register GameLoop Updaters (Ordered by Priority)
+  let lastTouchVis = null;
+
   gameLoop.addUpdater((dt) => {
-    matchRules.update(dt);
+    if (currentMode !== 'survival') {
+      matchRules.update(dt);
+    }
   }, 10);
 
   gameLoop.addUpdater((dt) => {
@@ -516,20 +641,28 @@ async function boot() {
   }, 60);
 
   gameLoop.addUpdater((dt, rawDt) => {
-    if (stateMachine.is(STATES.PLAYING, STATES.CLASH, STATES.DOJO)) {
-      touchControls.setVisible(true);
-    } else {
-      touchControls.setVisible(false);
+    const shouldShowTouch = stateMachine.is(STATES.PLAYING, STATES.CLASH, STATES.DOJO);
+    if (shouldShowTouch !== lastTouchVis) {
+      lastTouchVis = shouldShowTouch;
+      touchControls.setVisible(shouldShowTouch);
     }
-    if (stateMachine.is(STATES.DOJO) && player) {
+
+    if (stateMachine.is(STATES.DOJO) && dojoInfiniteEnabled && player) {
       player.hp = player.maxHp;
       player.energy = player.maxEnergy;
     }
+
+    if (currentMode === 'survival' && enemyBrain.enemyClones.length) {
+      const merged = [...enemyBrain.entities, ...enemyBrain.enemyClones];
+      moveCtx.enemies = merged;
+      player.setEnemies(merged);
+      cloneManager.attachRefs(player, merged);
+    }
+
     composer.render(rawDt);
     inputManager.endFrame();
   }, 100, true);
 
-  // 10. Resize & Cleanup
   window.addEventListener('resize', () => {
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -539,14 +672,13 @@ async function boot() {
     composer.setSize(w, h);
   });
 
-  // 11. Boot -> Load Mixamo Assets -> Title -> Start Loop
   await loadSharedMixamoAssets();
   document.getElementById('boot-splash')?.remove();
   stateMachine.set(STATES.TITLE, null, true);
   titleScreen.show();
   gameLoop.start();
 
-  console.log(`[KAGE FLASH] Final assembly booted (Bloom threshold=0.90, strength=0.65) | Registry kinds: ${registry.kinds().join(', ')}`);
+  console.log(`[KAGE FLASH] Final assembly booted (2400 HP / 3600 Boss, Chakra Wheel, Infinite Survival) | Registry kinds: ${registry.kinds().join(', ')}`);
 }
 
 boot().catch((err) => {

@@ -1,7 +1,7 @@
-// KAGE FLASH — Stage 2 Form: ADVANCED (Elemental Resonator)
-// No cylinder/cone lampshade mesh! Updates HUD badge to "STAGE 2 — ADVANCED",
-// boosts Fresnel rim-light strength (uEdgeStrength = 3.0), ignites weapon blade with
-// glowing elemental edge + ribbon sparks, and adds a pulsing ground chakra rune ring.
+// KAGE FLASH — Stage 2 Form: ADVANCED (Standalone Export Default)
+// Boosts uEdgeStrength = 3.2, preserves Hokage cloak red flame hem (materials.flame),
+// permanent pulsing Elemental Ground Chakra Ring (Y=0.06), +15% attack/jump/move speed,
+// and silent reattachVisuals() on ROUND_START carry-over.
 
 import * as THREE from 'three';
 import { FORM_STATS } from '../config/formStats.js';
@@ -15,7 +15,7 @@ export default {
   name: 'ADVANCED',
   title: FORM_STATS.advanced.title,
   description: FORM_STATS.advanced.description,
-  stats: FORM_STATS.advanced,
+  stats: { ...FORM_STATS.advanced, attackSpeedMul: 1.15, speedMul: 1.15, jumpMul: 1.15 },
 
   _infusionTimer: 0,
   _activeElement: 'tejas',
@@ -38,17 +38,20 @@ export default {
     if (!rig) return;
 
     const col = this._getElementColor(ctx);
-
-    // 1. Boost Fresnel rim-light strength to uEdgeStrength = 3.0
     const shader = rig.materials?.silhouetteShader;
     if (shader?.uniforms) {
       if (shader.uniforms.uEdgeColor) shader.uniforms.uEdgeColor.value.set(col);
-      if (shader.uniforms.uEdgeStrength) shader.uniforms.uEdgeStrength.value = 3.0;
+      if (shader.uniforms.uEdgeStrength) shader.uniforms.uEdgeStrength.value = 3.2;
     }
 
-    // Ignite meshes with subtle elemental emissive edge (zero whiteout)
     rig.root.traverse((o) => {
-      if (o.isMesh && o.material && o.material.emissive && o.material !== rig.materials?.cloak) {
+      if (
+        o.isMesh &&
+        o.material &&
+        o.material.emissive &&
+        o.material !== rig.materials?.cloak &&
+        o.material !== rig.materials?.flame
+      ) {
         o.material.emissive.set(col);
         o.material.emissiveIntensity = 0.65;
       }
@@ -56,31 +59,34 @@ export default {
 
     if (rig.parts?.auraLight) {
       rig.parts.auraLight.color.setHex(col);
-      rig.parts.auraLight.intensity = 2.0;
+      rig.parts.auraLight.intensity = 2.1;
     }
 
-    // 2. Pulsing Ground Chakra Rune Ring at feet (Y = 0.03)
     if (!this._groundRing) {
       const ringGroup = new THREE.Group();
-      ringGroup.name = 'Stage2GroundRuneRing';
+      ringGroup.name = 'Stage2GroundChakraRing';
 
       const ringMat = new THREE.MeshBasicMaterial({
         color: col,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.85,
         blending: THREE.AdditiveBlending,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
         side: THREE.DoubleSide,
         depthWrite: false
       });
 
-      const outer = new THREE.Mesh(new THREE.RingGeometry(0.72, 0.82, 40), ringMat);
+      const outer = new THREE.Mesh(new THREE.RingGeometry(0.74, 0.88, 40), ringMat);
       outer.rotation.x = -Math.PI * 0.5;
-      outer.position.y = 0.03;
+      outer.position.y = 0.06;
+      outer.renderOrder = 5;
       ringGroup.add(outer);
 
-      const inner = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.51, 6), ringMat);
+      const inner = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.54, 6), ringMat);
       inner.rotation.x = -Math.PI * 0.5;
-      inner.position.y = 0.035;
+      inner.position.y = 0.065;
+      inner.renderOrder = 5;
       ringGroup.add(inner);
 
       ringGroup.userData.mat = ringMat;
@@ -95,6 +101,11 @@ export default {
     this._groundRing.userData.mat.color.setHex(col);
   },
 
+  reattachVisuals(ctx) {
+    this._attachVisuals(ctx);
+    this._updateHudBadge();
+  },
+
   _cleanupVisuals(ctx) {
     if (this._groundRing) {
       this._groundRing.parent?.remove(this._groundRing);
@@ -104,19 +115,21 @@ export default {
     }
     const rig = ctx?.player?.rig;
     if (rig?.materials?.silhouetteShader?.uniforms?.uEdgeStrength) {
-      rig.materials.silhouetteShader.uniforms.uEdgeStrength.value = 1.55;
+      rig.materials.silhouetteShader.uniforms.uEdgeStrength.value = 2.4;
     }
   },
 
-  onEnter(ctx) {
+  onEnter(ctx, opts = {}) {
     const { player } = ctx || {};
     const col = this._getElementColor(ctx);
     player?.setForm?.('advanced', col);
-    this._infusionTimer = 5.0;
     this._attachVisuals(ctx);
     this._updateHudBadge();
-    bus.emit('form:visual_update', { formId: 'advanced', stage: 2, auraColor: col });
-    bus.emit('sfx:play', { id: 'form_evolve' });
+    if (!opts.silent) {
+      this._infusionTimer = 5.0;
+      bus.emit('form:visual_update', { formId: 'advanced', stage: 2, auraColor: col });
+      bus.emit('sfx:play', { id: 'form_evolve' });
+    }
   },
 
   onExit(ctx) {
@@ -170,14 +183,18 @@ export default {
 
     this._updateHudBadge();
 
-    // +15% Movement Speed boost
-    if (player && Math.abs(player.velocity?.x || 0) > 0.3 && player.attackLock <= 0) {
-      const boundX = CONST.ARENA?.BOUNDARY_X ?? 9.0;
-      player.position.x = THREE.MathUtils.clamp(
-        player.position.x + player.velocity.x * 0.15 * dt,
-        -boundX,
-        boundX
-      );
+    if (player && player.attackLock <= 0) {
+      if (Math.abs(player.velocity?.x || 0) > 0.3) {
+        const boundX = CONST.ARENA?.BOUNDARY_X ?? 9.0;
+        player.position.x = THREE.MathUtils.clamp(
+          player.position.x + player.velocity.x * 0.15 * dt,
+          -boundX,
+          boundX
+        );
+      }
+      if (!player.grounded && (player.velocity?.y || 0) > 0.5) {
+        player.position.y += player.velocity.y * 0.15 * dt;
+      }
     }
 
     if (player?.rig && !this._groundRing) {
@@ -189,12 +206,11 @@ export default {
       if (this._groundRing.userData.inner) {
         this._groundRing.userData.inner.rotation.z -= dt * 3.2;
       }
-      const pulse = 1 + Math.sin(this._t * 5.0) * 0.06;
+      const pulse = 1 + Math.sin(this._t * 5.0) * 0.08;
       this._groundRing.scale.set(pulse, 1, pulse);
       this._groundRing.userData.mat.color.setHex(col);
     }
 
-    // 5-second elemental weapon spark trail
     if (this._infusionTimer > 0) {
       this._infusionTimer = Math.max(0, this._infusionTimer - dt);
       this._sparkAccum += dt;
