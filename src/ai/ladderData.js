@@ -1,60 +1,54 @@
-// KAGE FLASH — 6-Stage Shinobi Ladder Config & Unlock Rules
+// src/ai/ladderData.js
+// KAGE FLASH — 5 Curated Hardcore Boss Challenges (Zero Filler Stages)
+// Stage 1: Crimson Shadow Assassin | Stage 2: Twin Phantom Ambush (1v2) | Stage 3: Five-Element Sage
+// Stage 4: Mythic Beast Tamer | Stage 5: Sovereign God-King Boss (3600 HP, Dark Rasgan, 3 Clones)
 
 export const LADDER_STAGES = [
   {
     stage: 1,
-    id: 'stage_1',
-    title: 'DOJO DISCIPLE',
+    id: 'stage_1_assassin',
+    title: 'CRIMSON SHADOW ASSASSIN',
     mode: '1v1',
-    enemies: ['dojo_disciple'],
-    enemyHp: [1000],
-    rewards: { unlock: 'basic_tutorial', description: 'Learn martial combos and Agni.' }
+    enemies: ['crimson_assassin'],
+    enemyHp: [2400],
+    rewards: { unlock: 'yellow_flash_counter', description: 'Fast teleport counters & blade combos mastered.' }
   },
   {
     stage: 2,
-    id: 'stage_2',
-    title: 'MIST ASSASSIN',
-    mode: '1v1',
-    enemies: ['mist_assassin'],
-    enemyHp: [1000],
-    rewards: { unlock: 'garuda', description: 'Garuda Eagle Seal unlocked.' }
+    id: 'stage_2_twin_phantom',
+    title: 'TWIN PHANTOM AMBUSH',
+    mode: '1v2',
+    enemies: ['phantom_guard_a', 'phantom_guard_b'],
+    enemyHp: [2200, 2200],
+    rewards: { unlock: 'vyaghra_preset_c3', description: 'Coordinated dual-enemy pressure conquered.' }
   },
   {
     stage: 3,
-    id: 'stage_3',
-    title: 'TWIN SHADOW GUARDS',
-    mode: '1v2',
-    enemies: ['shadow_guard_a', 'shadow_guard_b'],
-    enemyHp: [650, 650],
-    rewards: { unlock: 'vyaghra_preset_c3', description: 'Vyaghra Seal + Preset C3 unlocked.' }
+    id: 'stage_3_element_sage',
+    title: 'FIVE-ELEMENT SAGE',
+    mode: '1v1',
+    enemies: ['five_element_sage'],
+    enemyHp: [2800],
+    rewards: { unlock: 'element_fusion', description: 'Agni, Jal, Vayu, Prithvi, Tejas & Fusions unlocked.' }
   },
   {
     stage: 4,
-    id: 'stage_4',
-    title: 'BLAZE BERSERKER',
+    id: 'stage_4_beast_tamer',
+    title: 'MYTHIC BEAST TAMER',
     mode: '1v1',
-    enemies: ['blaze_berserker'],
-    enemyHp: [1000],
-    rewards: { unlock: 'tejas_fusion', description: 'Tejas Sky Lightning & Fusion unlocked.' }
+    enemies: ['mythic_beast_tamer'],
+    enemyHp: [3000],
+    rewards: { unlock: 'mythic_beasts', description: 'Garuda, Naag, Simha, Vyaghra + 2 Shadow Clones.' }
   },
   {
     stage: 5,
-    id: 'stage_5',
-    title: 'ELEMENTAL COMMANDERS',
-    mode: '1v2',
-    enemies: ['commander_a', 'commander_b'],
-    enemyHp: [650, 650],
-    rewards: { unlock: 'halilintar_blade', description: 'Halilintar Blade unlocked.' }
-  },
-  {
-    stage: 6,
-    id: 'stage_6',
-    title: 'COPY-NINJA SOVEREIGN',
+    id: 'stage_5_god_king',
+    title: 'SOVEREIGN GOD-KING BOSS',
     mode: '1v1',
-    enemies: ['copy_ninja_sovereign'],
-    enemyHp: [1200],
+    enemies: ['boss_sovereign'],
+    enemyHp: [3600],
     isBossStage: true,
-    rewards: { unlock: 'great_rasgan', description: 'Great Rasgan + Sovereign Title unlocked!' }
+    rewards: { unlock: 'great_rasgan', description: 'Ultimate Form, Dark Great Rasgan & 3 Clones defeated!' }
   }
 ];
 

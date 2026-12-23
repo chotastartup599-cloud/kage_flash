@@ -1,8 +1,9 @@
 // src/powers/elementManager.js
-// KAGE FLASH — 5-Element Manager + Anime Elemental Chakra Wheel (Hold ELM) + Tap Cast + 15s 2-Element Fusion
-// Tap ELM (U / Q / Touch < 0.22s): casts active Element signature (15E) with Mixamo magic poses,
-// or casts 2-Element Fusion Ultimate Blast if Fusion is active.
-// Hold ELM (>= 0.22s): slows gameClock to 0.25x and opens the glowing Yin-Yang 5-Element Wheel.
+// KAGE FLASH — Toggleable Spinning 5-Element Chakra Wheel + Center Drag-to-Fuse + Elemental Cast
+// Single Tap ELM (U / Q / Touch): toggles Wheel open & locked at 0.25x slow-mo (stays open without holding).
+// Double Tap ELM (<= 300ms) or dedicated CAST trigger: unleashes active Element / Fusion jutsu (15E).
+// Tap 1 node -> hand-seal + particle burst + equips element + spins wheel closed.
+// Drag Node 1 -> Central Yin-Yang Core -> Node 2 (or click Node 1 -> Center -> Node 2) -> 15s Fusion + burst!
 
 import { gsap } from 'gsap';
 import { CONST } from '../core/constants.js';
@@ -46,14 +47,16 @@ export class ElementManager {
     this._unsubs = [];
     this._infusionTimer = 0;
 
-    // Chakra Wheel State
+    // Spinning Toggle Wheel + Center Drag-to-Fuse State
     this.wheelEl = null;
     this._wheelOpen = false;
+    this._closingAnim = false;
     this._selectedNodes = [];
     this._hoveredId = null;
-    this._keyHoldTimer = null;
-    this._keyHeld = false;
-    this._wheelOpenedByKey = false;
+    this._passedCenter = false;
+    this._dragging = false;
+    this._dragStartNode = null;
+    this._lastElmTapAt = 0;
     this._joyPollRaf = null;
   }
 
@@ -69,12 +72,9 @@ export class ElementManager {
     this._buildChakraWheelUI();
     this._bindKeyboardWheel();
 
-    // Tap ELM or programmatic cast
     this._unsubs.push(bus.on('player:element_cast_request', () => this.castSignature()));
-    // Prevent old press-to-cycle from wasting 10 energy; Tap now casts & Hold opens Wheel
     this._unsubs.push(bus.on('player:element_cycle_request', () => {}));
-    this._unsubs.push(bus.on('element:hold_start', () => this.openWheel()));
-    this._unsubs.push(bus.on('element:hold_end', () => this.closeWheel(true)));
+    this._unsubs.push(bus.on('element:wheel_toggle', () => this.handleElmTap()));
 
     this._unsubs.push(bus.on('form:active', ({ stage }) => {
       if (stage >= 2) this._infusionTimer = 5.0;
@@ -95,6 +95,28 @@ export class ElementManager {
     this._emitChange('init');
   }
 
+  _getSvgPoint(clientX, clientY) {
+    const svg = this.wheelEl?.querySelector('#kf-wheel-svg');
+    if (!svg) return { x: 150, y: 150 };
+    const r = svg.getBoundingClientRect();
+    return {
+      x: ((clientX - r.left) / Math.max(1, r.width)) * 300,
+      y: ((clientY - r.top) / Math.max(1, r.height)) * 300
+    };
+  }
+
+  _hitNodeAtSvgPoint(pt) {
+    for (let i = 0; i < WHEEL_ELEMENTS.length; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI * 2) / 5;
+      const cx = 150 + 104 * Math.cos(a);
+      const cy = 150 + 104 * Math.sin(a);
+      if (Math.hypot(pt.x - cx, pt.y - cy) <= 32) {
+        return { item: WHEEL_ELEMENTS[i], cx, cy };
+      }
+    }
+    return null;
+  }
+
   _buildChakraWheelUI() {
     if (this.wheelEl) return;
 
@@ -104,26 +126,38 @@ export class ElementManager {
       .kf-wheel-overlay {
         position: fixed; inset: 0; z-index: 88;
         display: none; place-items: center;
-        background: radial-gradient(circle, rgba(6, 12, 26, 0.52), rgba(2, 4, 10, 0.78));
-        backdrop-filter: blur(3px);
-        pointer-events: auto; user-select: none;
+        background: radial-gradient(circle, rgba(6, 12, 26, 0.56), rgba(2, 4, 10, 0.82));
+        backdrop-filter: blur(4px);
+        pointer-events: auto; user-select: none; touch-action: none;
         font-family: 'Rajdhani', sans-serif;
       }
       .kf-wheel-wrap {
-        position: relative; width: min(330px, 86vw); height: min(330px, 86vw);
+        position: relative; width: min(350px, 86vw); height: min(350px, 86vw);
         display: grid; place-items: center;
       }
+      .kf-wheel-close {
+        position: absolute; top: -6px; right: -6px; z-index: 5;
+        width: 34px; height: 34px; border-radius: 50%; cursor: pointer;
+        background: rgba(12, 18, 28, 0.92); color: #ffd66b;
+        border: 1.5px solid #ffd66b; font-weight: 900; font-size: 16px;
+        display: grid; place-items: center;
+      }
+      .kf-wheel-close:hover { background: #ff3b5c; color: #fff; border-color: #fff; }
       .kf-wheel-hint {
-        position: absolute; bottom: -32px; left: 50%; transform: translateX(-50%);
-        white-space: nowrap; font-size: 12px; font-weight: 800; letter-spacing: 1.6px;
+        position: absolute; bottom: -30px; left: 50%; transform: translateX(-50%);
+        white-space: nowrap; font-size: 11px; font-weight: 800; letter-spacing: 1.4px;
         color: #ffd66b; text-shadow: 0 2px 4px #000;
       }
-      .kf-wheel-node { cursor: pointer; transition: transform 0.1s ease; }
+      .kf-wheel-node { cursor: pointer; }
       .kf-wheel-node circle.bg { transition: all 0.12s ease; }
       .kf-wheel-node.hover circle.bg,
       .kf-wheel-node.selected circle.bg {
         stroke: #ffffff !important; stroke-width: 3.5 !important;
         filter: drop-shadow(0 0 12px currentColor);
+      }
+      #kf-yin-core.armed circle {
+        stroke: #00f5d4 !important; stroke-width: 3.5 !important;
+        filter: drop-shadow(0 0 16px #00f5d4);
       }
     `;
     document.head.appendChild(style);
@@ -146,43 +180,136 @@ export class ElementManager {
     }).join('');
 
     el.innerHTML = `
-      <div class="kf-wheel-wrap">
-        <svg viewBox="0 0 300 300" width="100%" height="100%">
+      <div class="kf-wheel-wrap" id="kf-wheel-wrap">
+        <button type="button" class="kf-wheel-close" id="kf-wheel-close" title="Close (Esc)">✕</button>
+        <svg id="kf-wheel-svg" viewBox="0 0 300 300" width="100%" height="100%">
           <defs>
             <radialGradient id="kfYinGrad" cx="50%" cy="50%" r="50%">
               <stop offset="0%" stop-color="#1e3256"/>
               <stop offset="100%" stop-color="#0a1222"/>
             </radialGradient>
           </defs>
-          <circle id="kf-wheel-ring" cx="150" cy="150" r="118" fill="none" stroke="#d8ae48" stroke-width="2" stroke-dasharray="10 6"/>
-          <circle cx="150" cy="150" r="104" fill="none" stroke="#40dfff" stroke-width="1" opacity="0.45"/>
-          <path d="M150 46 L248 214 H52 Z M52 86 L248 86 L150 254 Z" fill="none" stroke="#40dfff" stroke-width="1.3" opacity="0.58"/>
-          <circle cx="150" cy="150" r="36" fill="url(#kfYinGrad)" stroke="#ffd66b" stroke-width="2.2"/>
-          <text x="150" y="154" text-anchor="middle" fill="#ffd66b" font-size="28">☯</text>
-          <text id="kf-wheel-status" x="150" y="176" text-anchor="middle" fill="#90e0ef" font-size="8" font-weight="800">CHOOSE 1 OR 2</text>
+          <g id="kf-wheel-spin-ring">
+            <circle cx="150" cy="150" r="122" fill="none" stroke="#d8ae48" stroke-width="2.2" stroke-dasharray="10 6"/>
+            <circle cx="150" cy="150" r="104" fill="none" stroke="#40dfff" stroke-width="1" opacity="0.45"/>
+            <path d="M150 46 L248 214 H52 Z M52 86 L248 86 L150 254 Z" fill="none" stroke="#40dfff" stroke-width="1.3" opacity="0.58"/>
+          </g>
+          <line id="kf-drag-line" x1="150" y1="150" x2="150" y2="150" stroke="#ffd66b" stroke-width="4" stroke-linecap="round" opacity="0"/>
+          <g id="kf-yin-core" style="cursor:pointer">
+            <circle cx="150" cy="150" r="37" fill="url(#kfYinGrad)" stroke="#ffd66b" stroke-width="2.4"/>
+            <text x="150" y="153" text-anchor="middle" fill="#ffd66b" font-size="27">☯</text>
+            <text id="kf-wheel-status" x="150" y="176" text-anchor="middle" fill="#90e0ef" font-size="7.5" font-weight="800">TAP OR DRAG ☯</text>
+          </g>
           ${nodesSvg}
         </svg>
-        <div class="kf-wheel-hint" id="kf-wheel-hint">TAP 1 NODE TO EQUIP • SELECT 2 NODES FOR 15s FUSION</div>
+        <div class="kf-wheel-hint" id="kf-wheel-hint">TAP 1 NODE TO EQUIP • DRAG NODE → ☯ → 2ND NODE TO FUSE</div>
       </div>
     `;
 
     document.body.appendChild(el);
     this.wheelEl = el;
 
-    el.querySelectorAll('.kf-wheel-node').forEach((node) => {
-      node.addEventListener('pointerenter', () => {
-        this._setHovered(node.dataset.el);
-      });
-      node.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._toggleWheelNode(node.dataset.el);
-      });
+    const svg = el.querySelector('#kf-wheel-svg');
+    const dragLine = el.querySelector('#kf-drag-line');
+    const yinCore = el.querySelector('#kf-yin-core');
+
+    el.querySelector('#kf-wheel-close')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.closeWheel(false);
     });
+
+    // Continuous Pointer Drag (Node A -> Center Yin-Yang -> Node B) + Tap fallback
+    svg.addEventListener('pointerdown', (e) => {
+      if (!this._wheelOpen || this._closingAnim) return;
+      e.preventDefault();
+      const pt = this._getSvgPoint(e.clientX, e.clientY);
+      const hit = this._hitNodeAtSvgPoint(pt);
+
+      if (hit) {
+        try { svg.setPointerCapture(e.pointerId); } catch (_) {}
+        this._dragging = true;
+        this._dragStartNode = hit;
+        this._setHovered(hit.item.id);
+        if (!this._selectedNodes.includes(hit.item.id)) {
+          this._selectedNodes.push(hit.item.id);
+        }
+        if (dragLine) {
+          dragLine.setAttribute('x1', hit.cx);
+          dragLine.setAttribute('y1', hit.cy);
+          dragLine.setAttribute('x2', pt.x);
+          dragLine.setAttribute('y2', pt.y);
+          dragLine.setAttribute('stroke', hit.item.color);
+          dragLine.setAttribute('opacity', '0.9');
+        }
+        this._refreshWheelVisuals();
+        return;
+      }
+
+      // Clicking Center Yin-Yang Core arms Fusion mode if 1 node was already tapped
+      if (Math.hypot(pt.x - 150, pt.y - 150) <= 44 && this._selectedNodes.length === 1) {
+        this._passedCenter = true;
+        yinCore?.classList.add('armed');
+        this._refreshWheelVisuals();
+      }
+    });
+
+    svg.addEventListener('pointermove', (e) => {
+      if (!this._wheelOpen || !this._dragging || !this._dragStartNode) return;
+      const pt = this._getSvgPoint(e.clientX, e.clientY);
+      if (dragLine) {
+        dragLine.setAttribute('x2', pt.x);
+        dragLine.setAttribute('y2', pt.y);
+      }
+
+      // Detect passing through Central Yin-Yang Core!
+      if (Math.hypot(pt.x - 150, pt.y - 150) <= 46) {
+        this._passedCenter = true;
+        yinCore?.classList.add('armed');
+        this._refreshWheelVisuals();
+      }
+
+      const hit = this._hitNodeAtSvgPoint(pt);
+      this._setHovered(hit ? hit.item.id : null);
+
+      if (hit && hit.item.id !== this._dragStartNode.item.id && this._passedCenter) {
+        this._dragging = false;
+        this._completeFusionChoice(this._dragStartNode.item.id, hit.item.id);
+      }
+    });
+
+    const endDrag = (e) => {
+      if (!this._dragging) return;
+      this._dragging = false;
+      if (dragLine) dragLine.setAttribute('opacity', '0');
+
+      const pt = this._getSvgPoint(e.clientX, e.clientY);
+      const hit = this._hitNodeAtSvgPoint(pt);
+
+      if (hit && this._dragStartNode) {
+        if (hit.item.id !== this._dragStartNode.item.id && this._passedCenter) {
+          this._completeFusionChoice(this._dragStartNode.item.id, hit.item.id);
+          return;
+        }
+        // Released on same node without dragging through center:
+        if (!this._passedCenter && this._selectedNodes.length === 1) {
+          this._completeSingleChoice(hit.item.id);
+          return;
+        }
+        if (this._passedCenter && this._selectedNodes.length >= 2) {
+          this._completeFusionChoice(this._selectedNodes[0], this._selectedNodes[1]);
+          return;
+        }
+      }
+      this._dragStartNode = null;
+    };
+
+    svg.addEventListener('pointerup', endDrag);
+    svg.addEventListener('pointercancel', endDrag);
 
     el.addEventListener('pointerdown', (e) => {
       if (e.target === el) {
-        this.closeWheel(true);
+        this.closeWheel(false);
       }
     });
   }
@@ -193,16 +320,8 @@ export class ElementManager {
       if (!stateMachine.is(STATES.PLAYING, STATES.DOJO, STATES.CLASH)) return;
 
       if (e.code === 'KeyU' || e.code === 'KeyQ') {
-        if (this._keyHeld) return;
-        this._keyHeld = true;
-        this._wheelOpenedByKey = false;
-        clearTimeout(this._keyHoldTimer);
-        this._keyHoldTimer = setTimeout(() => {
-          if (this._keyHeld && stateMachine.is(STATES.PLAYING, STATES.DOJO, STATES.CLASH)) {
-            this._wheelOpenedByKey = true;
-            this.openWheel();
-          }
-        }, 220);
+        e.preventDefault();
+        this.handleElmTap();
         return;
       }
 
@@ -211,32 +330,38 @@ export class ElementManager {
         if (e.code in keyMap) {
           e.preventDefault();
           const item = WHEEL_ELEMENTS[keyMap[e.code]];
-          if (item) this._toggleWheelNode(item.id);
+          if (!item) return;
+          if (this._selectedNodes.length === 0) {
+            this._completeSingleChoice(item.id);
+          } else if (this._selectedNodes[0] !== item.id) {
+            this._completeFusionChoice(this._selectedNodes[0], item.id);
+          }
         } else if (e.code === 'Escape') {
           this.closeWheel(false);
         }
       }
     });
 
-    window.addEventListener('keyup', (e) => {
-      if (e.code === 'KeyU' || e.code === 'KeyQ') {
-        if (!this._keyHeld) return;
-        this._keyHeld = false;
-        clearTimeout(this._keyHoldTimer);
-        if (this._wheelOpenedByKey || this._wheelOpen) {
-          this._wheelOpenedByKey = false;
-          this.closeWheel(true);
-        } else if (stateMachine.is(STATES.PLAYING, STATES.DOJO)) {
-          this.castSignature();
-        }
-      }
-    });
-
     window.addEventListener('blur', () => {
-      this._keyHeld = false;
-      clearTimeout(this._keyHoldTimer);
       if (this._wheelOpen) this.closeWheel(false);
     });
+  }
+
+  handleElmTap() {
+    if (!stateMachine.is(STATES.PLAYING, STATES.DOJO, STATES.CLASH)) return;
+    const now = performance.now();
+    const isDoubleTap = (now - this._lastElmTapAt) <= 300;
+    this._lastElmTapAt = now;
+
+    if (this._wheelOpen) {
+      this.closeWheel(false);
+      if (isDoubleTap) {
+        this.castSignature();
+      }
+      return;
+    }
+
+    this.openWheel();
   }
 
   isWheelOpen() {
@@ -257,33 +382,77 @@ export class ElementManager {
     });
     const statusEl = this.wheelEl.querySelector('#kf-wheel-status');
     const hintEl = this.wheelEl.querySelector('#kf-wheel-hint');
-    if (this._selectedNodes.length === 1) {
-      if (statusEl) statusEl.textContent = `${this._selectedNodes[0].toUpperCase()} + ?`;
-      if (hintEl) hintEl.textContent = `PICK 2ND ELEMENT FOR FUSION OR RELEASE FOR ${this._selectedNodes[0].toUpperCase()}`;
+    if (this._passedCenter && this._selectedNodes.length === 1) {
+      if (statusEl) statusEl.textContent = `${this._selectedNodes[0].toUpperCase()} ☯ ?`;
+      if (hintEl) hintEl.textContent = `DROP ON 2ND ELEMENT TO FUSE WITH ${this._selectedNodes[0].toUpperCase()}!`;
     } else if (this._selectedNodes.length >= 2) {
       const f = elementFusion.resolvePair(this._selectedNodes);
       if (statusEl) statusEl.textContent = f ? f.name : 'FUSION!';
-      if (hintEl) hintEl.textContent = `⚡ FUSION READY: ${f ? f.name : '2-ELEMENT BLAST'}`;
+      if (hintEl) hintEl.textContent = `⚡ FUSION: ${f ? f.name : '2-ELEMENT BLAST'}`;
     } else {
-      if (statusEl) statusEl.textContent = 'CHOOSE 1 OR 2';
-      if (hintEl) hintEl.textContent = 'TAP 1 NODE TO EQUIP • SELECT 2 NODES FOR 15s FUSION';
+      if (statusEl) statusEl.textContent = 'TAP OR DRAG ☯';
+      if (hintEl) hintEl.textContent = 'TAP 1 NODE TO EQUIP • DRAG NODE → ☯ → 2ND NODE TO FUSE';
     }
   }
 
-  _toggleWheelNode(id) {
-    if (!id || !this._wheelOpen) return;
-    if (this._selectedNodes.includes(id)) return;
-    this._selectedNodes.push(id);
-    this._setHovered(id);
-    this._refreshWheelVisuals();
-    bus.emit(CONST.EVENTS.SFX, { id: 'ui_click' });
+  _completeSingleChoice(id) {
+    this._clearFusion();
+    this.setElement(id);
+    const player = this._ctx?.player;
+    const def = CONST.ELEMENTS[id.toUpperCase()] || CONST.ELEMENTS.TEJAS;
 
-    if (this._selectedNodes.length >= 2) {
-      const pair = [this._selectedNodes[0], this._selectedNodes[1]];
-      this._activateFusion(pair);
-      setTimeout(() => {
-        if (this._wheelOpen) this.closeWheel(false);
-      }, 110);
+    if (player) {
+      player.anim?.play?.('magic_summon', { force: true, lock: true, timeScale: 2.0, fade: 0.06 });
+      bus.emit('particle:burst', {
+        position: player.position.clone().setY(1.15),
+        color: def.color,
+        count: 26,
+        speed: 5.5
+      });
+    }
+    bus.emit('camera:shake_request', { amount: 0.14 });
+    bus.emit('sfx:play', { id: 'ui_click' });
+    this._spinAndClose();
+  }
+
+  _completeFusionChoice(idA, idB) {
+    this._activateFusion([idA, idB]);
+    const player = this._ctx?.player;
+    const def = elementFusion.resolvePair([idA, idB]);
+    if (player) {
+      player.anim?.play?.('magic_summon', { force: true, lock: true, timeScale: 1.8, fade: 0.06 });
+      bus.emit('particle:burst', {
+        position: player.position.clone().setY(1.2),
+        color: def?.color ?? 0xffd166,
+        count: 34,
+        speed: 7.0
+      });
+    }
+    bus.emit('camera:shake_request', { amount: 0.28 });
+    bus.emit('sfx:play', { id: 'great_combo_start' });
+    this._spinAndClose();
+  }
+
+  _spinAndClose() {
+    if (!this.wheelEl || this._closingAnim) return;
+    this._closingAnim = true;
+    const wrap = this.wheelEl.querySelector('#kf-wheel-wrap');
+    if (wrap) {
+      gsap.to(wrap, {
+        rotation: 180,
+        scale: 0.72,
+        opacity: 0,
+        duration: 0.20,
+        ease: 'power2.in',
+        onComplete: () => {
+          this._closingAnim = false;
+          gsap.set(wrap, { rotation: 0, scale: 1, opacity: 1 });
+          this.closeWheel(false);
+        }
+      });
+    } else {
+      this._closingAnim = false;
+      this.closeWheel(false);
     }
   }
 
@@ -304,7 +473,7 @@ export class ElementManager {
     });
     bus.emit('banner:show', {
       title: `${label}`,
-      sub: '2-ELEMENT FUSION ACTIVE (15s)',
+      sub: '2-ELEMENT FUSION LOCKED (15s)',
       ms: 1450
     });
   }
@@ -321,15 +490,28 @@ export class ElementManager {
     if (!stateMachine.is(STATES.PLAYING, STATES.DOJO, STATES.CLASH)) return;
 
     this._wheelOpen = true;
+    this._closingAnim = false;
     this._selectedNodes = [];
+    this._passedCenter = false;
+    this._dragging = false;
+    this._dragStartNode = null;
+    this.wheelEl.querySelector('#kf-yin-core')?.classList.remove('armed');
+    const dragLine = this.wheelEl.querySelector('#kf-drag-line');
+    if (dragLine) dragLine.setAttribute('opacity', '0');
+
     this._setHovered(this.activeId);
     this._refreshWheelVisuals();
 
     this.wheelEl.style.display = 'grid';
-    const ring = this.wheelEl.querySelector('#kf-wheel-ring');
+    const wrap = this.wheelEl.querySelector('#kf-wheel-wrap');
+    if (wrap) {
+      gsap.killTweensOf(wrap);
+      gsap.fromTo(wrap, { scale: 0.78, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.16, ease: 'back.out(1.4)' });
+    }
+    const ring = this.wheelEl.querySelector('#kf-wheel-spin-ring');
     if (ring) {
       gsap.killTweensOf(ring);
-      gsap.to(ring, { rotation: 360, transformOrigin: '50% 50%', duration: 12, repeat: -1, ease: 'none' });
+      gsap.to(ring, { rotation: 360, transformOrigin: '50% 50%', duration: 10, repeat: -1, ease: 'none' });
     }
     if (greatRasgan?.gameClock) {
       gsap.killTweensOf(greatRasgan.gameClock);
@@ -341,8 +523,7 @@ export class ElementManager {
       if (!this._wheelOpen) return;
       const mx = inputManager.moveX || 0;
       const my = inputManager.moveY || 0;
-      if (Math.hypot(mx, my) >= 0.45) {
-        // Map joystick vector (up = +my, right = +mx) to top-first 5-node ring
+      if (Math.hypot(mx, my) >= 0.55) {
         let ang = Math.atan2(-my, mx) + Math.PI / 2;
         if (ang < 0) ang += Math.PI * 2;
         const idx = Math.round(ang / ((Math.PI * 2) / 5)) % 5;
@@ -356,9 +537,11 @@ export class ElementManager {
     this._joyPollRaf = requestAnimationFrame(pollDir);
   }
 
-  closeWheel(applySelection = true) {
+  closeWheel(applySelection = false) {
     if (!this._wheelOpen) return;
     this._wheelOpen = false;
+    this._dragging = false;
+    this._dragStartNode = null;
 
     if (this._joyPollRaf) {
       cancelAnimationFrame(this._joyPollRaf);
@@ -371,20 +554,18 @@ export class ElementManager {
       } else if (this._selectedNodes.length === 1) {
         this._clearFusion();
         this.setElement(this._selectedNodes[0]);
-      } else if (this._hoveredId && this._hoveredId !== this.activeId) {
-        this._clearFusion();
-        this.setElement(this._hoveredId);
       }
     }
 
     if (this.wheelEl) {
-      const ring = this.wheelEl.querySelector('#kf-wheel-ring');
+      const ring = this.wheelEl.querySelector('#kf-wheel-spin-ring');
       if (ring) gsap.killTweensOf(ring);
       this.wheelEl.style.display = 'none';
     }
     this._selectedNodes = [];
+    this._passedCenter = false;
 
-    if (greatRasgan?.gameClock) {
+    if (greatRasgan?.gameClock && !greatRasgan.isActive?.()) {
       gsap.killTweensOf(greatRasgan.gameClock);
       gsap.to(greatRasgan.gameClock, { value: 1, duration: 0.2, ease: 'power2.out' });
     }
@@ -432,16 +613,14 @@ export class ElementManager {
     this.openWheel();
   }
 
-  // Trigger active Element's signature attack OR active 2-Element Fusion Ultimate Blast
   castSignature() {
     if (!stateMachine.is(STATES.PLAYING, STATES.DOJO)) return;
     const player = this._ctx?.player;
-    if (player?.rig?._cinematicLock) return;
+    if (player?.rig?._cinematicLock || player?.knockedDown) return;
 
     if (this.fusionReady && Array.isArray(this.fusionPair) && this.fusionPair.length >= 2) {
       if (player) {
-        player.rig?.playFBXClip?.('magic_area', { timeScale: 1.25, fade: 0.08, lock: true });
-        player.anim?.play?.('magic_area', { force: true, lock: true, timeScale: 1.25 });
+        player.anim?.play?.('magic_area', { force: true, lock: true, timeScale: 2.0 });
       }
       elementFusion.castFusion(this._ctx || {
         player,
@@ -464,8 +643,7 @@ export class ElementManager {
         if (!ok) return;
         const animName = ELEMENT_ANIM_MAP[this.activeId] || 'magic_area';
         if (player) {
-          player.rig?.playFBXClip?.(animName, { timeScale: 1.25, fade: 0.08, lock: true });
-          player.anim?.play?.(animName, { force: true, lock: true, timeScale: 1.25 });
+          player.anim?.play?.(animName, { force: true, lock: true });
         }
         const castCtx = this._ctx
           ? {
@@ -513,7 +691,6 @@ export class ElementManager {
 
   dispose() {
     this.closeWheel(false);
-    clearTimeout(this._keyHoldTimer);
     for (const u of this._unsubs) u();
     this.wheelEl?.remove();
   }

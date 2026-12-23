@@ -1,4 +1,4 @@
-/* KAGE FLASH — Master Global Overlay Styles (Banners, Toasts, Base resets) */
+/* KAGE FLASH — Master Global Overlay Styles (Synced with mobileUI.css, Curtain, Bars & Wheel) */
 * { box-sizing: border-box; }
 
 html, body {
@@ -27,7 +27,7 @@ canvas {
   position: fixed;
   left: 0;
   right: 0;
-  z-index: 90;
+  z-index: 55;
   pointer-events: none;
   display: flex;
   flex-direction: column;
@@ -35,8 +35,8 @@ canvas {
 }
 
 #kf-banner-layer {
-  top: 16vh;
-  gap: 8px;
+  top: 72px;
+  gap: 6px;
 }
 
 #kf-toast-layer {
@@ -52,36 +52,36 @@ canvas {
 .kf-banner b {
   display: block;
   font-family: 'Cinzel', serif;
-  font-size: clamp(24px, 4.8vw, 52px);
+  font-size: clamp(18px, 3vw, 32px);
   font-weight: 900;
   letter-spacing: 0.12em;
   color: #ffe066;
-  text-shadow: 0 0 20px #ff8c42, 0 3px 0 #000;
+  text-shadow: 0 0 18px #ff8c42, 0 3px 0 #000;
 }
 
 .kf-banner span {
   display: block;
   margin-top: 2px;
-  font-size: clamp(11px, 1.7vw, 18px);
-  letter-spacing: 0.2em;
+  font-size: clamp(10px, 1.5vw, 14px);
+  letter-spacing: 0.18em;
   color: #d0f5e4;
   text-shadow: 0 2px 0 #000;
 }
 
 @keyframes kfBannerIn {
-  0% { opacity: 0; transform: scale(1.5); }
+  0% { opacity: 0; transform: scale(1.25); }
   14% { opacity: 1; transform: scale(1); }
   78% { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: translateY(-12px); }
+  100% { opacity: 0; transform: translateY(-10px); }
 }
 
 .kf-toast {
-  background: rgba(6, 12, 18, 0.85);
+  background: rgba(6, 12, 18, 0.88);
   border: 1px solid rgba(255, 209, 102, 0.5);
   color: #ffe066;
-  padding: 8px 16px;
+  padding: 6px 14px;
   border-radius: 20px;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.5px;
   animation: kfToastIn 0.2s ease-out;

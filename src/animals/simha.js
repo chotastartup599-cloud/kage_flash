@@ -1,27 +1,33 @@
-// KAGE FLASH — SIMHA (Fire Lion Roar)
-// Guard-break roar + golden fire lion head + 4m pushback shockwave.
+// src/animals/simha.js
+// KAGE FLASH — SIMHA: KING OF DESTRUCTION (2.6s Slow-Mo Infernal Fire Lion Ultimate)
+// 0.0-0.9s: Wide warrior stance (magic_beam) + dark domain + golden fire aura.
+// 0.9-1.8s: Gigantic golden flaming lion face manifests behind caster & opens its blazing jaws.
+// 1.8-2.6s: Fiery orange shockwave roar breaks enemy guard, scorches ground, fx:wind=1.0, heavy knockdown!
 
 import * as THREE from 'three';
+import { gsap } from 'gsap';
 import { bus } from '../core/eventBus.js';
+import { stateMachine, STATES } from '../core/stateMachine.js';
 import { particleBursts } from '../fx/particleBursts.js';
+import { knockdown } from '../moves/meleeCombos.js';
 
 const SIMHA_ENERGY = 20;
-const SIMHA_DAMAGE = 65;
-const SIMHA_RADIUS = 5.0;
-const SIMHA_PUSH = 4.0;
+const SIMHA_DAMAGE = 90;
+const SIMHA_RADIUS = 5.4;
 
 export default {
   id: 'simha',
   kind: 'animals',
   order: 2,
   name: 'Simha',
-  title: 'Fire Lion Roar',
+  title: 'King of Destruction',
   energyCost: SIMHA_ENERGY,
   damage: SIMHA_DAMAGE,
-  cooldown: 5.0,
+  cooldown: 5.2,
 
   _scene: null,
-  _roars: [],
+  _activeTl: null,
+  _objs: [],
   _bound: false,
   _cd: 0,
 
@@ -29,166 +35,190 @@ export default {
     this._scene = ctx?.scene || null;
     if (!this._bound) {
       this._bound = true;
-      bus.on('loop:tick', ({ dt }) => this.update(dt));
+      bus.on('loop:tick', ({ dt }) => {
+        if (this._cd > 0) this._cd = Math.max(0, this._cd - dt);
+      });
     }
     bus.on('animal:summon', (d) => {
       if (d?.id === 'simha') this.execute(d.ctx || ctx);
     });
   },
 
-  execute(ctx) {
-    if (this._cd > 0) return false;
-    const target = ctx?.target || ctx?.getTarget?.();
-    if (!target || target.alive === false) return false;
-    if (!this._scene) this._scene = ctx?.scene || null;
+  _clearObjs() {
+    for (const o of this._objs) {
+      this._scene?.remove(o);
+      o.traverse?.((c) => {
+        if (c.isMesh) {
+          c.geometry?.dispose?.();
+          c.material?.dispose?.();
+        }
+      });
+    }
+    this._objs.length = 0;
+  },
 
-    this._cd = this.cooldown;
-    const pos = new THREE.Vector3(target.position.x, 0.1, target.position.z || 0);
-
-    // Golden Fire Lion Head
-    const group = new THREE.Group();
-    group.position.set(pos.x, 2.3, pos.z);
-
-    const maneMat = new THREE.MeshStandardMaterial({
-      color: 0xff8c1a,
-      emissive: 0xff5a00,
-      emissiveIntensity: 1.6,
-      roughness: 0.3,
-      flatShading: true
+  _buildGiantLion() {
+    const g = new THREE.Group();
+    const maneMat = new THREE.MeshBasicMaterial({
+      color: 0xff6b00,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
     });
-    const faceMat = new THREE.MeshStandardMaterial({
+    const faceMat = new THREE.MeshBasicMaterial({
       color: 0xffd166,
-      emissive: 0xffb700,
-      emissiveIntensity: 1.2,
-      roughness: 0.4
+      transparent: true,
+      opacity: 0.82,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
     });
 
-    const face = new THREE.Mesh(new THREE.IcosahedronGeometry(0.65, 1), faceMat);
-    group.add(face);
+    const face = new THREE.Mesh(new THREE.IcosahedronGeometry(1.35, 1), faceMat);
+    g.add(face);
 
-    // Spiky mane ring
-    for (let i = 0; i < 10; i++) {
-      const a = (i / 10) * Math.PI * 2;
-      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.72, 4), maneMat);
-      spike.position.set(Math.cos(a) * 0.85, Math.sin(a) * 0.85, -0.1);
+    // Massive flaming mane halo
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2;
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.45, 1.85, 4), maneMat);
+      spike.position.set(Math.cos(a) * 1.9, Math.sin(a) * 1.9, -0.2);
       spike.rotation.z = a - Math.PI / 2;
-      group.add(spike);
+      g.add(spike);
     }
 
-    // Glowing eyes & open jaw
     const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     for (const s of [-1, 1]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.08, 6, 6), eyeMat);
-      eye.position.set(s * 0.22, 0.12, 0.58);
-      group.add(eye);
-    }
-    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.18, 0.35), maneMat);
-    jaw.position.set(0, -0.35, 0.48);
-    jaw.rotation.x = 0.25;
-    group.add(jaw);
-
-    this._scene.add(group);
-
-    // Roar shockwave rings
-    const rings = [];
-    for (let i = 0; i < 3; i++) {
-      const rGeo = new THREE.TorusGeometry(0.8 + i * 0.35, 0.09, 8, 28);
-      const rMat = new THREE.MeshBasicMaterial({
-        color: i % 2 === 0 ? 0xffd166 : 0xff6b35,
-        transparent: true,
-        opacity: 0.9,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
-      const ring = new THREE.Mesh(rGeo, rMat);
-      ring.rotation.x = Math.PI / 2;
-      ring.position.copy(pos).setY(0.5 + i * 0.4);
-      this._scene.add(ring);
-      rings.push({ mesh: ring, mat: rMat });
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), eyeMat);
+      eye.position.set(s * 0.48, 0.25, 1.15);
+      g.add(eye);
     }
 
-    this._roars.push({ group, rings, pos, age: 0, life: 0.95 });
+    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.42, 0.72), maneMat);
+    jaw.position.set(0, -0.68, 0.92);
+    g.add(jaw);
 
-    // Gameplay effect: Guard break + push + AoE damage
-    const enemies = ctx?.enemies || [target];
-    for (const e of enemies) {
-      if (!e || e.alive === false) continue;
-      const d = Math.hypot(e.position.x - pos.x, (e.position.z || 0) - pos.z);
-      if (d <= SIMHA_RADIUS + 0.6) {
-        const dmg = SIMHA_DAMAGE * (ctx?.getFormStats?.()?.damageMul || 1);
-        bus.emit('enemy:damage', {
-          enemy: e,
-          amount: dmg,
-          heavy: true,
-          element: 'agni',
-          knockback: { x: (e.position.x >= pos.x ? 1 : -1) * SIMHA_PUSH, z: 0 }
+    return { group: g, jaw };
+  },
+
+  execute(ctx) {
+    if (this._cd > 0) return false;
+    const player = ctx?.player;
+    const target = ctx?.target || ctx?.getTarget?.();
+    if (!this._scene) this._scene = ctx?.scene || null;
+    if (!this._scene || !player) return false;
+
+    this._cd = this.cooldown;
+    this._activeTl?.kill();
+    this._clearObjs();
+
+    const facing = player.facing || 1;
+    const casterPos = player.position.clone();
+    const { group: lion, jaw } = this._buildGiantLion();
+    lion.position.set(casterPos.x - facing * 0.65, 2.1, -1.0);
+    lion.rotation.y = facing > 0 ? 0.35 : -0.35;
+    lion.scale.setScalar(0.15);
+    this._scene.add(lion);
+    this._objs.push(lion);
+
+    const tl = gsap.timeline({
+      onComplete: () => {
+        bus.emit('cinema:bars', { show: false });
+        this._clearObjs();
+        this._activeTl = null;
+      }
+    });
+    this._activeTl = tl;
+
+    // Stage 1 (0.0 - 0.9s): Warrior power stance + dark domain
+    tl.call(() => {
+      player.anim?.play?.('magic_beam', { force: true, lock: true, timeScale: 2.0 });
+      bus.emit('time:slowmo_request', { scale: 0.35, duration: 1.45 });
+      bus.emit('silhouette:pulse', { seconds: 2.8 });
+      bus.emit('cinema:bars', { show: true });
+      bus.emit('camera:summon', { duration: 2.3, focusPos: casterPos.clone().setY(1.9) });
+      bus.emit('banner:show', { title: 'SIMHA — KING OF DESTRUCTION', sub: 'INFERNAL FIRE LION ROAR', ms: 1650 });
+    }, null, 0.00);
+
+    // Stage 2 (0.85 - 1.8s): Giant Golden Flaming Lion manifests & opens jaw
+    tl.to(lion.scale, { x: 1.15, y: 1.15, z: 1.15, duration: 0.6, ease: 'back.out(1.2)' }, 0.72);
+    tl.to(jaw.position, { y: -1.15, duration: 0.45, ease: 'power2.out' }, 1.25);
+    tl.call(() => {
+      bus.emit('sfx:play', { id: 'simha_roar' });
+      bus.emit('fx:wind', { power: 0.85, dir: facing });
+    }, null, 1.30);
+
+    // Stage 3 (1.80 - 2.6s): 3 Fiery Roar Shockwave Rings + Guard Break + Burning Ground!
+    tl.call(() => {
+      for (let i = 0; i < 3; i++) {
+        const rGeo = new THREE.TorusGeometry(0.9 + i * 0.4, 0.12, 8, 32);
+        const rMat = new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? 0xffd166 : 0xff5a00,
+          transparent: true,
+          opacity: 0.92,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
         });
-        e.blocking = false;
-        e.guardBroken = true;
-        e.hitStun = Math.max(e.hitStun || 0, 0.9);
-        e._burnTimer = Math.max(e._burnTimer || 0, 3.0);
+        const ring = new THREE.Mesh(rGeo, rMat);
+        ring.position.set(casterPos.x + facing * 0.6, 1.4, 0);
+        ring.rotation.y = Math.PI / 2;
+        this._scene.add(ring);
+        this._objs.push(ring);
+
+        gsap.to(ring.position, { x: casterPos.x + facing * (5.2 + i * 0.8), duration: 0.52, ease: 'power2.out' });
+        gsap.to(ring.scale, { x: 2.8, y: 2.8, z: 2.8, duration: 0.52 });
+        gsap.to(rMat, { opacity: 0, duration: 0.55, delay: 0.12 });
       }
-    }
 
-    bus.emit('great:step', { pos: pos.clone(), elementColor: 0xff7b00 });
-    bus.emit('camera:shake_request', { amount: 0.6 });
-    bus.emit('hitstop:request', { duration: 0.14, scale: 0.12 });
-    bus.emit('sfx:play', { id: 'simha_roar' });
-    bus.emit('banner:show', { title: 'SIMHA — LION ROAR', sub: 'GUARD BREAK', ms: 1100 });
+      bus.emit('fx:wind', { power: 1.0, dir: facing });
+      bus.emit('camera:shake_request', { amount: 0.72, dirX: facing });
+      bus.emit('arena:crater', { position: casterPos.clone().add(new THREE.Vector3(facing * 2.8, 0.02, 0)), radius: 2.8, color: 0xff6b00 });
 
-    if (particleBursts.scene) {
-      particleBursts.spawn({
-        position: pos.clone().setY(1.6),
-        color: 0xff6b35,
-        color2: 0xffd166,
-        count: 22,
-        speed: 7,
-        spread: 1.2,
-        gravity: -4,
-        life: 0.55
-      });
-    }
+      if (stateMachine.is(STATES.DOJO) && Math.abs(casterPos.x - 2.4) <= 5.5) {
+        bus.emit('dojo:bag_hit', { force: 8.5, direction: facing });
+      }
 
-    return true;
-  },
-
-  update(dt) {
-    if (this._cd > 0) this._cd = Math.max(0, this._cd - dt);
-
-    for (let i = this._roars.length - 1; i >= 0; i--) {
-      const r = this._roars[i];
-      r.age += dt;
-      const k = r.age / r.life;
-      if (k >= 1) {
-        this._scene?.remove(r.group);
-        for (const ring of r.rings) {
-          this._scene?.remove(ring.mesh);
-          ring.mat.dispose();
+      const dmg = SIMHA_DAMAGE * (ctx?.getFormStats?.()?.damageMul || 1);
+      const enemies = ctx?.enemies || (target ? [target] : []);
+      for (const e of enemies) {
+        if (!e || e.alive === false) continue;
+        if (Math.abs(e.position.x - casterPos.x) <= SIMHA_RADIUS + 0.8) {
+          bus.emit('enemy:damage', {
+            enemy: e,
+            attacker: player,
+            amount: dmg,
+            heavy: true,
+            crit: true,
+            element: 'agni',
+            knockback: { x: facing * 4.8, z: 0 }
+          });
+          e.blocking = false;
+          e.guardBroken = true;
+          e._burnTimer = Math.max(e._burnTimer || 0, 3.5);
+          if (e.alive !== false && e.hp > 0) knockdown(e, facing);
         }
-        this._roars.splice(i, 1);
-        continue;
       }
 
-      r.group.scale.setScalar(1 + k * 0.45);
-      r.group.position.y = 2.3 + Math.sin(k * Math.PI) * 0.25;
-
-      for (let j = 0; j < r.rings.length; j++) {
-        const ring = r.rings[j];
-        const rk = Math.min(1, k * (1.3 + j * 0.2));
-        ring.mesh.scale.setScalar(1 + rk * SIMHA_RADIUS * 0.85);
-        ring.mat.opacity = Math.max(0, 0.9 * (1 - k));
+      if (particleBursts.scene) {
+        particleBursts.spawn({
+          position: casterPos.clone().add(new THREE.Vector3(facing * 2.0, 1.4, 0)),
+          color: 0xff5a00,
+          color2: 0xffd166,
+          count: 36,
+          speed: 9.0,
+          spread: 1.5,
+          gravity: -4,
+          life: 0.78
+        });
       }
-    }
+      gsap.to(lion.scale, { x: 1.55, y: 1.55, z: 1.55, duration: 0.45 });
+    }, null, 1.80);
   },
+
+  update() {},
 
   dispose() {
-    for (const r of this._roars) {
-      this._scene?.remove(r.group);
-      for (const ring of r.rings) {
-        this._scene?.remove(ring.mesh);
-        ring.mat.dispose();
-      }
-    }
-    this._roars.length = 0;
+    this._activeTl?.kill();
+    this._activeTl = null;
+    this._clearObjs();
   }
 };

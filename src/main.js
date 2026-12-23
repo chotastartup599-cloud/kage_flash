@@ -1,6 +1,8 @@
-// KAGE FLASH — Final Bootstrap & Assembly (2400 HP / 3600 Boss, Chakra Wheel, C1-C3 Quick-Switch, Infinite Survival)
-// BloomEffect (threshold 0.90, strength 0.65), distance-checked enemy ranged/copied hits,
-// Dojo Infinite HP/Energy toggle respected, await loadSharedMixamoAssets(), and mobileUI.css import.
+// src/main.js
+// KAGE FLASH — Final Assembly (Zero-AI Practice Dojo, Ground Shadows, No Duplicate Block Emit, Single-Source 60-FPS Clock)
+// Spawns NO AI enemy inside STATES.DOJO (only player + Swinging Hanging Punching Bag),
+// removes duplicate lastBlocking emit, updates fighter ground shadows every frame,
+// preserves BloomEffect (0.90 / 0.65), await loadSharedMixamoAssets(), Chakra Wheel, and Infinite Survival.
 
 import * as THREE from 'three';
 import { EffectComposer, RenderPass, EffectPass, BloomEffect } from 'postprocessing';
@@ -232,7 +234,8 @@ async function boot() {
   comboExecutor.init(moveCtx);
   clashStruggle.init(moveCtx);
 
-  // Sync HUD [ C1 | C2 | C3 ] quick-switcher with comboExecutor safely
+  gameLoop.bindClock?.(greatRasgan.gameClock);
+
   bus.on('combo:select_preset', ({ index } = {}) => {
     if (index === undefined) return;
     if (typeof comboExecutor.setPreset === 'function') comboExecutor.setPreset(index);
@@ -256,12 +259,7 @@ async function boot() {
     reason: 'boot'
   });
 
-  let lastBlocking = false;
   bus.on('loop:tick', () => {
-    if (player && player.blocking !== lastBlocking) {
-      lastBlocking = !!player.blocking;
-      bus.emit('player:block_state', { blocking: lastBlocking });
-    }
     const alive = enemyBrain.entities;
     moveCtx.enemies = alive;
     player.setEnemies(alive);
@@ -390,7 +388,6 @@ async function boot() {
     awakeningSystem.resetForMatch();
     formManager._forceForm('basic');
 
-    // Suspend Best-of-3 matchRules during Infinite Survival
     matchRules.resetAll();
     matchRules.mode = 'survival';
     matchRules.matchEnded = true;
@@ -467,26 +464,27 @@ async function boot() {
     titleScreen.show();
   });
 
+  // Zero-AI Practice Dojo: only Player + Swinging Hanging Punching Bag at X=2.4
   bus.on('game:enter_dojo', () => {
     clearArenaEntities();
     currentMode = 'dojo';
     awakeningSystem.resetForMatch();
-    enemyBrain.spawn('dojo_disciple', CONST.ARENA.ENEMY_START_X, { maxHp: 2400 });
-    const entities = enemyBrain.entities;
-    player.setEnemies(entities);
-    healthSystem.attachEntities(player, entities);
-    cloneManager.attachRefs(player, entities);
-    cameraRig.setEntities(player, entities);
+    formManager._forceForm('basic');
+
+    player.setEnemies([]);
+    healthSystem.attachEntities(player, []);
+    cloneManager.attachRefs(player, []);
+    cameraRig.setEntities(player, []);
     formManager.attachPlayer(player);
-    moveCtx.enemies = entities;
+    moveCtx.enemies = [];
 
     stateMachine.set(STATES.DOJO, null, true);
     dojoUI.forceShow(true);
     player.reset(CONST.ARENA.PLAYER_START_X);
-    entities.forEach((e) => e.reset(CONST.ARENA.ENEMY_START_X));
     healthSystem.resetForRound();
     energySystem.reset();
-    bus.emit('banner:show', { title: 'PRACTICE DOJO', sub: 'TEST COMBOS & FORMS', ms: 1400 });
+    arenaScene.setDojoActive(true);
+    bus.emit('banner:show', { title: 'PRACTICE DOJO', sub: 'ZERO AI • TEST MOVES & PUNCHING BAG', ms: 1400 });
   });
 
   bus.on('dojo:set_form', ({ formId }) => {
@@ -509,6 +507,11 @@ async function boot() {
   });
   bus.on('great:step', (d) => {
     if (d?.blockId) copyNinjaMemory.learnMove(d.blockId);
+    if (stateMachine.is(STATES.DOJO) && d?.pos) {
+      if (Math.abs(d.pos.x - 2.4) <= 3.6) {
+        arenaScene.hitPunchingBag(5.5, d.pos.x <= 2.4 ? 1 : -1);
+      }
+    }
   });
   bus.on('animal:summon', (d) => {
     if (d?.id && !['none', undefined].includes(d.id)) copyNinjaMemory.learnMove(d.id);
@@ -558,7 +561,7 @@ async function boot() {
       life: 0.25,
       spin: 3.5
     });
-    bus.emit('camera:shake_request', { amount: 0.35 });
+    bus.emit('camera:shake_request', { amount: 0.35, dirX: enemy.position.x >= player.position.x ? -1 : 1 });
   });
 
   bus.on('enemy:ranged_attack', ({ enemy, damage }) => {
@@ -586,6 +589,10 @@ async function boot() {
 
   let lastTouchVis = null;
 
+  gameLoop.addUpdater(() => {
+    gameLoop.cinematicScale = greatRasgan.gameClock ? greatRasgan.gameClock.value : 1.0;
+  }, 1, true);
+
   gameLoop.addUpdater((dt) => {
     if (currentMode !== 'survival') {
       matchRules.update(dt);
@@ -593,41 +600,35 @@ async function boot() {
   }, 10);
 
   gameLoop.addUpdater((dt) => {
-    const scale = greatRasgan.gameClock ? greatRasgan.gameClock.value : 1;
-    const scaledDt = dt * scale;
-    player.update(scaledDt);
-    enemyBrain.update(scaledDt, player.position);
+    player.update(dt);
+    enemyBrain.update(dt, player.position);
     for (const e of enemyBrain.entities) {
-      e.update(scaledDt, player.position, enemyBrain);
+      e.update(dt, player.position, enemyBrain);
     }
   }, 20);
 
   gameLoop.addUpdater((dt) => {
-    const scale = greatRasgan.gameClock ? greatRasgan.gameClock.value : 1;
-    const scaledDt = dt * scale;
-    meleeCombos.update(scaledDt);
-    bladeCombos.update(scaledDt);
-    kunaiTeleport.update(scaledDt);
-    shadowStep.update(scaledDt, moveCtx);
-    elementManager.update(scaledDt);
-    agni.update(scaledDt);
-    prithvi.update(scaledDt);
-    jal.update(scaledDt);
-    vayu.update(scaledDt);
-    tejas.update(scaledDt);
-    elementFusion.update(scaledDt);
+    meleeCombos.update(dt);
+    bladeCombos.update(dt);
+    kunaiTeleport.update(dt);
+    shadowStep.update(dt, moveCtx);
+    elementManager.update(dt);
+    agni.update(dt);
+    prithvi.update(dt);
+    jal.update(dt);
+    vayu.update(dt);
+    tejas.update(dt);
+    elementFusion.update(dt);
   }, 35);
 
   gameLoop.addUpdater((dt) => {
-    const scale = greatRasgan.gameClock ? greatRasgan.gameClock.value : 1;
-    const scaledDt = dt * scale;
-    cloneManager.update(scaledDt);
-    healthSystem.update(scaledDt);
-    energySystem.update(scaledDt);
-    awakeningSystem.update(scaledDt);
-    formManager.update(scaledDt);
-    slashTrails.update(scaledDt);
-    lightningBolts.update(scaledDt);
+    cloneManager.update(dt);
+    healthSystem.update(dt);
+    energySystem.update(dt);
+    awakeningSystem.update(dt);
+    formManager.update(dt);
+    slashTrails.update(dt);
+    lightningBolts.update(dt);
   }, 40);
 
   gameLoop.addUpdater((rawDt) => {
@@ -636,6 +637,7 @@ async function boot() {
 
   gameLoop.addUpdater((dt, rawDt) => {
     arenaScene.update(dt, rawDt);
+    arenaScene.updateFighterShadows(player, enemyBrain.entities);
     arenaDecals.update(dt);
     silhouetteMode.update(dt);
   }, 60);
@@ -678,7 +680,7 @@ async function boot() {
   titleScreen.show();
   gameLoop.start();
 
-  console.log(`[KAGE FLASH] Final assembly booted (2400 HP / 3600 Boss, Chakra Wheel, Infinite Survival) | Registry kinds: ${registry.kinds().join(', ')}`);
+  console.log(`[KAGE FLASH] Final assembly booted (2.20s Director Cut Rasgan, 3-Layer Chakra, Zero-AI Dojo) | Registry kinds: ${registry.kinds().join(', ')}`);
 }
 
 boot().catch((err) => {

@@ -1,35 +1,41 @@
-// KAGE FLASH — VAYU (Wind Element)
-// Signature: Suction Air Vortex — Tornado pulls & lifts all enemies in 5m radius
-// Infusion: Air combo boost (attacks launch enemies upward slightly + faster swing speed)
+// src/powers/vayu.js
+// KAGE FLASH — VAYU (Tempest Wind Vortex — 1.75s Slow-Mo Advancing Tornado)
+// Triggers fx:wind=0.9 (bending bamboo & swinging lanterns), sends a giant 8-ring cutting tornado
+// forward into the opponent, pulling/lifting them with 2 wind slash damage pulses!
 
 import * as THREE from 'three';
 import { CONST } from '../core/constants.js';
 import { bus } from '../core/eventBus.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
+import { particleBursts } from '../fx/particleBursts.js';
 
-const VORTEX_RADIUS = 5.2;
-const VORTEX_CENTER_OFFSET = 2.2;
+const VORTEX_RADIUS = 5.4;
 
 export default {
   id: 'vayu',
   kind: 'powers',
   order: 2,
   name: 'Vayu',
-  title: 'Wind',
+  title: 'Tempest Wind Vortex',
   color: 0xa8dadc,
   color2: 0xffffff,
-  energyCost: 20,
-  cooldown: 4.5,
+  energyCost: 15,
+  cooldown: 4.2,
 
   _cd: 0,
   _scene: null,
-  _vortexGroup: null,
   _vortexActive: null,
+  _bound: false,
 
   init(ctx) {
     this._scene = ctx?.scene || null;
     this._cd = 0;
     this._vortexActive = null;
+
+    if (!this._bound) {
+      this._bound = true;
+      bus.on('loop:tick', ({ rawDt }) => this.updateRaw(rawDt ?? 0.016));
+    }
 
     bus.on('enemy:damage', (d) => {
       if (d?.element === 'vayu' && d.enemy) {
@@ -44,129 +50,172 @@ export default {
 
   cast(ctx) {
     if (!ctx?.player || this._cd > 0 || !stateMachine.is(STATES.PLAYING, STATES.DOJO)) return;
+    if (!this._scene) this._scene = ctx?.scene || null;
+
     const player = ctx.player;
     const facing = player.facing || 1;
+    const startCenter = new THREE.Vector3(player.position.x + facing * 1.4, 0.05, 0);
     const target = ctx.target || ctx.getTarget?.();
-
-    const center = target?.position
-      ? new THREE.Vector3(target.position.x, 0.05, target.position.z || 0)
-      : new THREE.Vector3(player.position.x + facing * VORTEX_CENTER_OFFSET, 0.05, 0);
+    const endX = target?.position
+      ? THREE.MathUtils.clamp(target.position.x, -CONST.ARENA.BOUNDARY_X + 1.0, CONST.ARENA.BOUNDARY_X - 1.0)
+      : THREE.MathUtils.clamp(player.position.x + facing * 4.5, -CONST.ARENA.BOUNDARY_X + 1.0, CONST.ARENA.BOUNDARY_X - 1.0);
 
     this._cd = this.cooldown;
     this._clearVortex();
 
-    // Build tornado visual: stacked rings
+    player.anim?.play?.('magic_area', { force: true, lock: true, timeScale: 2.2 });
+    bus.emit('time:slowmo_request', { scale: 0.45, duration: 0.80 });
+    bus.emit('silhouette:pulse', { seconds: 2.2 });
+    bus.emit('fx:wind', { power: 0.9, dir: facing });
+
     let group = null;
     const rings = [];
     if (this._scene) {
       group = new THREE.Group();
-      group.position.copy(center);
+      group.position.copy(startCenter);
 
-      const color = 0xa8dadc;
-      for (let i = 0; i < 6; i++) {
-        const r = 0.55 + i * 0.42;
-        const ringGeo = new THREE.TorusGeometry(r, 0.06, 6, 28);
+      for (let i = 0; i < 8; i++) {
+        const r = 0.45 + i * 0.34;
+        const ringGeo = new THREE.TorusGeometry(r, 0.065, 6, 32);
         ringGeo.rotateX(Math.PI / 2);
         const ringMat = new THREE.MeshBasicMaterial({
-          color,
+          color: i % 2 === 0 ? 0xa8dadc : 0xffffff,
           transparent: true,
-          opacity: 0.75,
+          opacity: 0.80,
           blending: THREE.AdditiveBlending,
           depthWrite: false
         });
         const ring = new THREE.Mesh(ringGeo, ringMat);
-        ring.position.y = 0.25 + i * 0.55;
+        ring.position.y = 0.22 + i * 0.48;
         group.add(ring);
-        rings.push({ mesh: ring, mat: ringMat, baseR: r, offset: i * 0.7 });
+        rings.push({ mesh: ring, geo: ringGeo, mat: ringMat, baseR: r, offset: i * 0.7 });
       }
-
       this._scene.add(group);
     }
 
     this._vortexActive = {
       group,
       rings,
-      center: center.clone(),
-      duration: 1.5,
+      startX: startCenter.x,
+      endX,
+      center: startCenter.clone(),
+      duration: 1.75,
       age: 0,
       radius: VORTEX_RADIUS,
-      pullTargets: [],
-      damageDealt: false,
-      ctxRef: { enemies: ctx.enemies || [], formMul: ctx.getFormStats?.()?.damageMul || 1 },
-      dir: new THREE.Vector3(facing, 0, 0)
+      facing,
+      pulse1: false,
+      pulse2: false,
+      player,
+      ctxRef: { enemies: ctx.enemies || [], formMul: ctx.getFormStats?.()?.damageMul || 1 }
     };
 
-    // Collect enemies in radius
-    for (const e of ctx.enemies || []) {
-      if (!e || e.alive === false) continue;
-      const dx = e.position.x - center.x;
-      const dz = (e.position.z || 0) - center.z;
-      if (Math.hypot(dx, dz) <= VORTEX_RADIUS) {
-        this._vortexActive.pullTargets.push(e);
-      }
-    }
-
-    bus.emit('camera:shake_request', { amount: 0.32 });
-    bus.emit('hitstop:request', { duration: 0.12, scale: 0.14 });
-    bus.emit('silhouette:pulse', { seconds: 2.6 });
+    bus.emit('camera:shake_request', { amount: 0.32, dirX: facing });
     bus.emit('sfx:play', { id: 'vayu_vortex' });
-    bus.emit('banner:show', { title: 'VAYU — AIR VORTEX', sub: 'SUCTION TORNADO', ms: 1200 });
+    bus.emit('banner:show', { title: 'VAYU — TEMPEST VORTEX', sub: 'CUTTING WIND TORNADO', ms: 1300 });
   },
 
   _clearVortex() {
     if (this._vortexActive?.group && this._scene) {
       this._scene.remove(this._vortexActive.group);
+      for (const r of this._vortexActive.rings) {
+        r.geo?.dispose?.();
+        r.mat?.dispose?.();
+      }
     }
     this._vortexActive = null;
+  },
+
+  _pulseDamage(v, factor = 1) {
+    const enemies = v.ctxRef.enemies || [];
+    if (stateMachine.is(STATES.DOJO) && Math.abs(v.center.x - 2.4) <= 3.6) {
+      bus.emit('dojo:bag_hit', { force: 5.5, direction: v.facing });
+    }
+    for (const e of enemies) {
+      if (!e || e.alive === false) continue;
+      if (Math.abs(e.position.x - v.center.x) <= v.radius) {
+        bus.emit('enemy:damage', {
+          enemy: e,
+          attacker: v.player,
+          amount: 55 * factor * v.ctxRef.formMul,
+          heavy: true,
+          element: 'vayu',
+          knockback: { x: v.facing * 2.0, z: 0 }
+        });
+        e.hitStun = Math.max(e.hitStun || 0, 0.35);
+        bus.emit('slash:spawn', {
+          position: e.position.clone().setY(1.3),
+          facing: v.facing,
+          color: 0xa8dadc,
+          scale: 1.3,
+          life: 0.25
+        });
+      }
+    }
+    if (particleBursts.scene) {
+      particleBursts.spawn({
+        position: v.center.clone().setY(1.2),
+        color: 0x38f2b8,
+        color2: 0xffffff,
+        count: 16,
+        speed: 6.5,
+        spread: 1.3,
+        gravity: -2,
+        life: 0.5
+      });
+    }
+    bus.emit('fx:wind', { power: 0.55, dir: v.facing });
+    bus.emit('camera:shake_request', { amount: 0.32, dirX: v.facing });
   },
 
   update(dt) {
     if (this._cd > 0) this._cd = Math.max(0, this._cd - dt);
     this.cooldownRemaining = this._cd;
+  },
 
+  // Driven by rawDt so the advancing tornado stays fluid during 0.45x slow-mo
+  updateRaw(rawDt) {
+    const dt = Math.min(rawDt || 0.016, 0.05);
     const v = this._vortexActive;
     if (!v) return;
     v.age += dt;
+    const k = Math.min(1, v.age / v.duration);
 
-    // Ring spin + height wave
+    const curX = THREE.MathUtils.lerp(v.startX, v.endX, Math.min(1, k * 1.15));
+    v.center.x = curX;
+    if (v.group) v.group.position.x = curX;
+
     for (const r of v.rings) {
-      r.mesh.rotation.y += dt * (3.2 + r.baseR * 2.0);
-      r.mesh.position.y = 0.25 + (r.baseR - 0.55) * 1.3 + Math.sin(v.age * 5 + r.offset) * 0.15;
-      r.mat.opacity = Math.max(0, 0.75 * (1 - v.age / v.duration));
+      r.mesh.rotation.z += dt * (4.5 + r.baseR * 2.2);
+      r.mesh.position.y = 0.22 + (r.baseR - 0.45) * 1.38 + Math.sin(v.age * 7 + r.offset) * 0.16;
+      r.mat.opacity = Math.max(0, 0.80 * (1 - k));
     }
 
-    // Pull enemies toward center & lift slightly
-    for (const e of v.pullTargets) {
+    // Pull & lift enemies gently toward tornado core
+    for (const e of v.ctxRef.enemies || []) {
       if (!e || e.alive === false) continue;
-      const dx = v.center.x - e.position.x;
-      const dz = v.center.z - (e.position.z || 0);
-      const d = Math.hypot(dx, dz);
-      if (d > 0.6) {
-        const pullSpeed = 6.5;
-        e.position.x += (dx / d) * pullSpeed * dt;
-        e.position.z = (e.position.z || 0) + (dz / d) * pullSpeed * dt;
-      }
-      // Slight lift
-      e.hitStun = Math.max(e.hitStun || 0, 0.2);
-    }
-
-    // Single AoE damage pulse mid-vortex
-    if (!v.damageDealt && v.age >= 0.7) {
-      v.damageDealt = true;
-      for (const e of v.pullTargets) {
-        if (!e || e.alive === false) continue;
-        const dmg = 95 * v.ctxRef.formMul;
-        bus.emit('enemy:damage', {
-          enemy: e,
-          amount: dmg,
-          heavy: true,
-          element: 'vayu',
-          knockback: { x: v.dir.x * 2.5, z: 0 }
-        });
+      const dx = curX - e.position.x;
+      if (Math.abs(dx) <= v.radius && Math.abs(dx) > 0.5) {
+        e.position.x += Math.sign(dx) * 4.5 * dt;
+        e.position.y = Math.min(1.6, Math.sin(k * Math.PI) * 1.5);
       }
     }
 
-    if (v.age >= v.duration) {
+    if (!v.pulse1 && v.age >= 0.65) {
+      v.pulse1 = true;
+      this._pulseDamage(v, 0.9);
+    }
+    if (!v.pulse2 && v.age >= 1.25) {
+      v.pulse2 = true;
+      this._pulseDamage(v, 1.15);
+      for (const e of v.ctxRef.enemies || []) {
+        if (e) e.position.y = 0;
+      }
+    }
+
+    if (k >= 1) {
+      for (const e of v.ctxRef.enemies || []) {
+        if (e) e.position.y = 0;
+      }
       this._clearVortex();
     }
   },

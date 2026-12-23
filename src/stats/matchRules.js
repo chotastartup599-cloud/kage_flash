@@ -1,8 +1,7 @@
-// KAGE FLASH — Compulsory 3-Round Match Rules + 4.0s Failed-Recovery Cinematic Ending
-// Plays ROUND 1 -> ROUND 2 -> ROUND 3 (FINAL ROUND) in all normal matches.
-// Round 1 & 2 hold winner victory_pose / loser ko_fall for ~2.2s before next round.
-// Final Round K.O. triggers a 4.0-second 0.35x slow-mo dramatic finish where Winner holds
-// victory_pose and Loser plays get_up interrupted at 48% into ko_fall collapse.
+// src/stats/matchRules.js
+// KAGE FLASH — 3.8s Slow-Mo Finish + Manual Shadow Fight Curtain Transition (No Auto-Next-Round)
+// Every round end (Round 1, 2, 3) plays 3.8s of 0.30x dramatic slow-motion (victory_pose / ko_fall / failed recovery),
+// then emits 'match:round_curtain' showing Round Result & Damage Dealt. Next Round starts ONLY on 'match:next_round_click'.
 
 import { CONST } from '../core/constants.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
@@ -20,9 +19,12 @@ export class MatchRules {
     this.roundActive = false;
     this.roundIntroTimer = 0;
     this.roundEndTimer = 0;
-    this.matchFinishRealTimer = 0;
+    this.finishHoldRealTimer = 0;
+    this.waitingNextRound = false;
     this.matchEnded = false;
     this.lastRoundWinner = null;
+    this.lastReason = 'ko';
+    this.roundDamageDealt = 0;
     this.totalRounds = 3;
     this._lastRealNow = 0;
     this._initialized = false;
@@ -39,12 +41,24 @@ export class MatchRules {
         this.resetAll();
       }
     }));
+    this._unsubs.push(bus.on(CONST.EVENTS.DAMAGE_DEALT, (d) => {
+      if (this.roundActive && d?.amount) {
+        this.roundDamageDealt += d.amount;
+      }
+    }));
+    this._unsubs.push(bus.on('match:next_round_click', () => {
+      if (this.waitingNextRound && !this.matchEnded) {
+        this.waitingNextRound = false;
+        this.nextRound();
+      }
+    }));
     this._unsubs.push(bus.on('player:ko', () => this.handleKO('enemy')));
     this._unsubs.push(bus.on('enemy:all_ko', () => this.handleKO('player')));
   }
 
   _clearTimers() {
-    this.matchFinishRealTimer = 0;
+    this.finishHoldRealTimer = 0;
+    this.waitingNextRound = false;
     this._lastRealNow = 0;
   }
 
@@ -72,8 +86,8 @@ export class MatchRules {
     this.roundActive = false;
     this.roundIntroTimer = COMBAT_BALANCE.MATCH.ROUND_INTRO_TIME ?? 1.1;
     this.roundEndTimer = 0;
+    this.roundDamageDealt = 0;
 
-    // Auto-escalate Player Form: Round 2 -> Stage 2 (ADVANCED), Round 3 -> Stage 3 (ULTIMATE)
     const targetForm = this.round >= 3 ? 'ultimate' : (this.round === 2 ? 'advanced' : 'basic');
     const targetIdx = this.round >= 3 ? 2 : (this.round === 2 ? 1 : 0);
     if (awakeningSystem.formIndex < targetIdx) {
@@ -105,7 +119,7 @@ export class MatchRules {
   handleKO(winner) {
     if (this._isDojoMode()) return;
     if (!this.roundActive && this.roundIntroTimer > 0) return;
-    if (this.roundEndTimer > 0 || this.matchEnded) return;
+    if (this.roundEndTimer > 0 || this.waitingNextRound || this.matchEnded) return;
     this._endRound(winner, 'ko');
   }
 
@@ -115,29 +129,26 @@ export class MatchRules {
 
     this.roundActive = false;
     this.lastRoundWinner = winner;
+    this.lastReason = reason;
 
     if (winner === 'player') this.roundWins.player++;
     else if (winner === 'enemy') this.roundWins.enemy++;
 
-    // COMPULSORY 3 ROUNDS: Match ends ONLY after Round 3 finishes!
     const matchOver = this.round >= 3;
     const loser = winner === 'player' ? 'enemy' : 'player';
 
-    if (matchOver) {
-      this.matchEnded = true;
-      this.roundEndTimer = 4.0;
-      this.matchFinishRealTimer = 4.0;
-      this._lastRealNow = performance.now();
-      bus.emit('hitstop:request', { duration: 4.0, scale: 0.35 });
-    } else {
-      this.roundEndTimer = 2.2;
-      bus.emit('hitstop:request', { duration: 0.85, scale: 0.25 });
-    }
+    if (matchOver) this.matchEnded = true;
+
+    // 3.8s @ 0.30x dramatic slow-mo finish on EVERY round before Curtain closes
+    this.roundEndTimer = 3.8;
+    this.finishHoldRealTimer = 3.8;
+    this._lastRealNow = performance.now();
+    bus.emit('hitstop:request', { duration: 3.8, scale: 0.30 });
 
     bus.emit('banner:show', {
       title: reason === 'timeout' ? 'TIME UP!' : (matchOver ? 'FINAL K.O.!' : 'K.O.'),
       sub: winner === 'player' ? (matchOver ? 'ULTIMATE VICTORY' : 'ROUND WON') : (matchOver ? 'DEFEATED' : 'ROUND LOST'),
-      ms: matchOver ? 2400 : 1400
+      ms: 2200
     });
 
     bus.emit('match:round_cinematic', {
@@ -146,7 +157,7 @@ export class MatchRules {
       loser,
       reason,
       matchOver,
-      duration: matchOver ? 4.0 : 2.2
+      duration: 3.8
     });
 
     bus.emit(CONST.EVENTS.ROUND_END, {
@@ -155,19 +166,26 @@ export class MatchRules {
       reason,
       roundWins: { ...this.roundWins },
       matchOver,
-      duration: matchOver ? 4.0 : 2.2
+      duration: 3.8
     });
     bus.emit(CONST.EVENTS.SFX, { id: winner === 'player' ? 'round_win' : 'round_lose' });
   }
 
-  _finishMatch() {
+  _openRoundCurtain() {
     if (this._isDojoMode()) return;
-    const winner = this.roundWins.player >= this.roundWins.enemy ? 'player' : 'enemy';
-    bus.emit(CONST.EVENTS.MATCH_END, {
-      winner,
-      mode: this.mode,
+    bus.emit('hitstop:request', { clear: true });
+    this.waitingNextRound = true;
+
+    const matchWinner = this.roundWins.player >= this.roundWins.enemy ? 'player' : 'enemy';
+    bus.emit('match:round_curtain', {
+      round: this.round,
+      nextRound: this.round + 1,
+      winner: this.matchEnded ? matchWinner : this.lastRoundWinner,
+      reason: this.lastReason,
       roundWins: { ...this.roundWins },
-      roundsPlayed: this.round
+      damageDealt: Math.round(this.roundDamageDealt),
+      matchOver: this.matchEnded,
+      mode: this.mode
     });
   }
 
@@ -175,7 +193,7 @@ export class MatchRules {
     if (this.matchEnded || this._isDojoMode()) return;
     if (this.round >= 3) {
       this.matchEnded = true;
-      this._finishMatch();
+      this._openRoundCurtain();
       return;
     }
     this.round++;
@@ -213,21 +231,12 @@ export class MatchRules {
       }
     }
 
-    if (this.matchEnded && this.matchFinishRealTimer > 0) {
-      this.matchFinishRealTimer -= realDt;
-      if (this.matchFinishRealTimer <= 0) {
-        this.matchFinishRealTimer = 0;
+    if (this.finishHoldRealTimer > 0) {
+      this.finishHoldRealTimer -= realDt;
+      if (this.finishHoldRealTimer <= 0) {
+        this.finishHoldRealTimer = 0;
         this.roundEndTimer = 0;
-        this._finishMatch();
-      }
-      return;
-    }
-
-    if (this.roundEndTimer > 0 && !this.matchEnded) {
-      this.roundEndTimer -= realDt;
-      if (this.roundEndTimer <= 0) {
-        this.roundEndTimer = 0;
-        this.nextRound();
+        this._openRoundCurtain();
       }
     }
   }
@@ -252,6 +261,7 @@ export class MatchRules {
     this.roundActive = false;
     this.roundIntroTimer = 0;
     this.roundEndTimer = 0;
+    this.roundDamageDealt = 0;
     this.matchEnded = false;
     this.lastRoundWinner = null;
   }

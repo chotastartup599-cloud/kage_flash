@@ -1,8 +1,7 @@
 // src/powers/elementFusion.js
-// KAGE FLASH — 2-Element Fusion Ultimate Dome Blasts
+// KAGE FLASH — Cinematic 2-Element Fusion Dome Blasts (Slow-Mo Clarity + Wind Sync + Cracks)
 // Supports: Magma Meteor (Agni+Prithvi), Overload Storm (Tejas+Jal), Scorch Blaze (Vayu+Agni),
-// Wood Bind (Prithvi+Jal), Plasma Tempest (Vayu+Tejas), Sandstorm (Vayu+Prithvi), Frost (Jal+Vayu),
-// and Overload fallback (Tejas + Any).
+// Wood Bind (Prithvi+Jal), Plasma Tempest (Vayu+Tejas), Sandstorm (Vayu+Prithvi), Steam Detonation.
 
 import * as THREE from 'three';
 import { CONST } from '../core/constants.js';
@@ -11,14 +10,14 @@ import { stateMachine, STATES } from '../core/stateMachine.js';
 import { lightningBolts } from '../fx/lightningBolts.js';
 
 const FUSION_DEFS = {
-  'agni+prithvi': { id: 'magma',          name: 'MAGMA METEOR',    color: 0xff3d00, color2: 0xff9f1c, damage: 175, radius: 6.5, effect: 'burn' },
-  'jal+tejas':    { id: 'overload_storm', name: 'OVERLOAD STORM',  color: 0x00e5ff, color2: 0xffe066, damage: 180, radius: 6.5, effect: 'chain' },
-  'agni+vayu':    { id: 'scorch_blaze',   name: 'SCORCH BLAZE',    color: 0xff6b00, color2: 0x38f2b8, damage: 165, radius: 6.2, effect: 'burn' },
-  'jal+prithvi':  { id: 'wood_bind',      name: 'WOOD BIND',       color: 0x38b000, color2: 0xd4a373, damage: 150, radius: 5.8, effect: 'bind' },
-  'tejas+vayu':   { id: 'plasma_tempest', name: 'PLASMA TEMPEST',  color: 0x72efdd, color2: 0xffe066, damage: 175, radius: 6.4, effect: 'chain' },
-  'prithvi+vayu': { id: 'sandstorm',      name: 'SANDSTORM',       color: 0xe9c28f, color2: 0xffd166, damage: 145, radius: 6.0, effect: 'slow' },
-  'agni+jal':     { id: 'steam_burst',    name: 'STEAM DETONATION',color: 0x90e0ef, color2: 0xff7b54, damage: 155, radius: 6.0, effect: 'slow' },
-  'tejas+*':      { id: 'overload',       name: 'OVERLOAD',        color: 0xffe066, color2: 0xff4d6d, damage: 170, radius: 6.0, effect: 'chain' }
+  'agni+prithvi': { id: 'magma',          name: 'MAGMA METEOR',     color: 0xff3d00, color2: 0xff9f1c, damage: 175, radius: 6.5, effect: 'burn' },
+  'jal+tejas':    { id: 'overload_storm', name: 'OVERLOAD STORM',   color: 0x00e5ff, color2: 0xffe066, damage: 180, radius: 6.5, effect: 'chain' },
+  'agni+vayu':    { id: 'scorch_blaze',   name: 'SCORCH BLAZE',     color: 0xff6b00, color2: 0x38f2b8, damage: 165, radius: 6.2, effect: 'burn' },
+  'jal+prithvi':  { id: 'wood_bind',      name: 'WOOD BIND',        color: 0x38b000, color2: 0xd4a373, damage: 150, radius: 5.8, effect: 'bind' },
+  'tejas+vayu':   { id: 'plasma_tempest', name: 'PLASMA TEMPEST',   color: 0x72efdd, color2: 0xffe066, damage: 175, radius: 6.4, effect: 'chain' },
+  'prithvi+vayu': { id: 'sandstorm',      name: 'SANDSTORM',        color: 0xe9c28f, color2: 0xffd166, damage: 145, radius: 6.0, effect: 'slow' },
+  'agni+jal':     { id: 'steam_burst',    name: 'STEAM DETONATION', color: 0x90e0ef, color2: 0xff7b54, damage: 155, radius: 6.0, effect: 'slow' },
+  'tejas+*':      { id: 'overload',       name: 'OVERLOAD',         color: 0xffe066, color2: 0xff4d6d, damage: 170, radius: 6.0, effect: 'chain' }
 };
 
 export default {
@@ -98,11 +97,11 @@ export default {
     this._cd = this.cooldown;
 
     if (this._scene) {
-      const domeGeo = new THREE.SphereGeometry(1, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.62);
+      const domeGeo = new THREE.SphereGeometry(1, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.62);
       const domeMat = new THREE.MeshBasicMaterial({
         color: fusion.color,
         transparent: true,
-        opacity: 0.58,
+        opacity: 0.62,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide
@@ -111,7 +110,7 @@ export default {
       dome.position.copy(center);
       this._scene.add(dome);
 
-      const ringGeo = new THREE.RingGeometry(0.4, 0.65, 32);
+      const ringGeo = new THREE.RingGeometry(0.4, 0.72, 36);
       ringGeo.rotateX(-Math.PI / 2);
       const ringMat = new THREE.MeshBasicMaterial({
         color: fusion.color2,
@@ -128,7 +127,7 @@ export default {
       this._domes.push({
         dome, domeMat, ring, ringMat,
         age: 0,
-        life: 0.78,
+        life: 1.25,
         maxRadius: fusion.radius
       });
     }
@@ -147,9 +146,9 @@ export default {
           heavy: true,
           crit: true,
           element: fusion.id.includes('overload') ? 'tejas' : pairFirst(pair),
-          knockback: { x: (e.position.x >= center.x ? 1 : -1) * 5.2, z: 0 }
+          knockback: { x: (e.position.x >= center.x ? 1 : -1) * 4.5, z: 0 }
         });
-        e.hitStun = Math.max(e.hitStun || 0, 0.85);
+        e.hitStun = Math.max(e.hitStun || 0, 1.0);
 
         if (fusion.effect === 'bind') e._freezeTimer = Math.max(e._freezeTimer || 0, 1.8);
         if (fusion.effect === 'freeze') e._freezeTimer = Math.max(e._freezeTimer || 0, 1.4);
@@ -169,21 +168,27 @@ export default {
         lightningBolts.strike({
           position: new THREE.Vector3(e.position.x, 0, e.position.z || 0),
           color: fusion.color,
-          skyHeight: 9,
-          duration: 0.24
+          skyHeight: 10,
+          duration: 0.35
         });
       }
     }
 
+    if (stateMachine.is(STATES.DOJO) && Math.abs(center.x - 2.4) <= fusion.radius) {
+      bus.emit('dojo:bag_hit', { force: 6.5, direction: player.position.x <= 2.4 ? 1 : -1 });
+    }
+
+    bus.emit('arena:crater', { position: center.clone().setY(0.02), radius: 2.2, color: fusion.color });
+    bus.emit('fx:wind', { power: 0.85, dir: player.facing || 1 });
     bus.emit('great:step', { pos: center.clone(), elementColor: fusion.color });
-    bus.emit('camera:shake_request', { amount: 0.65 });
-    bus.emit('hitstop:request', { duration: 0.20, scale: 0.10 });
-    bus.emit('silhouette:pulse', { seconds: 4.0 });
+    bus.emit('camera:shake_request', { amount: 0.65, dirX: player.facing || 1 });
+    bus.emit('time:slowmo_request', { scale: 0.32, duration: 0.55 });
+    bus.emit('silhouette:pulse', { seconds: 3.5 });
     bus.emit('sfx:play', { id: `fusion_${fusion.id}` });
     bus.emit('banner:show', {
       title: `${fusion.name}`,
       sub: '2-ELEMENT FUSION BLAST',
-      ms: 1400
+      ms: 1450
     });
   },
 
@@ -210,7 +215,7 @@ export default {
       const ease = 1 - Math.pow(1 - k, 3);
       const r = d.maxRadius * (0.25 + 0.75 * ease);
       d.dome.scale.set(r, r * 0.72, r);
-      d.domeMat.opacity = 0.58 * (1 - k);
+      d.domeMat.opacity = 0.62 * (1 - k);
       d.ring.scale.setScalar(1 + r * 2.4);
       d.ringMat.opacity = 0.95 * (1 - k);
       if (d.age >= d.life) {

@@ -1,6 +1,7 @@
-// KAGE FLASH — Procedural WebAudio SFX + Priority Anime Voice Callouts
-// High-priority finisher callouts ("GREAT RASGAN!", "ULTIMATE SOVEREIGN FORM!")
-// are NEVER interrupted mid-sentence by lower-priority "YELLOW FLASH!" cues.
+// src/audio/soundManager.js
+// KAGE FLASH — Procedural WebAudio SFX + 0.10s Pre-Blast Silence Drop + Priority Anime Voice Callouts
+// Covers all beast SFX (garuda_screech/slam, naag_bind, vyaghra_snarl, tiger_slash, simha_roar),
+// clone_poof, clash SFX, fusion_* dynamic fallback, and never interrupts high-priority finishers.
 
 import { bus } from '../core/eventBus.js';
 import { CONST } from '../core/constants.js';
@@ -17,7 +18,6 @@ export class SoundManager {
     this.lastPlay = new Map();
     this._selectedVoice = null;
 
-    // Priority voice queue state
     this._activeVoicePriority = 0;
     this._activeVoiceUntil = 0;
   }
@@ -37,6 +37,7 @@ export class SoundManager {
     bus.on('sfx:play', (d) => this.play(d?.id || 'hit'));
     bus.on('sfx', (d) => this.play(d?.id || 'hit'));
     bus.on('sfx:mute', ({ muted } = {}) => this.setMuted(!!muted));
+    bus.on('sfx:silence_drop', ({ duration = 0.10 } = {}) => this.silenceDrop(duration));
     bus.on('sfx:callout', ({ phrase, pitch, rate, priority } = {}) => {
       if (phrase) this.speakCallout(phrase, pitch, rate, priority ?? 2);
     });
@@ -53,34 +54,29 @@ export class SoundManager {
       else this._stopDrone();
     });
 
-    // Priority 1 (Low): "YELLOW FLASH!" — never interrupts active Priority 2/3 finishers!
     bus.on(CONST.EVENTS.TELEPORT_FLASH, () => {
       this.speakCallout('YELLOW FLASH!', 0.76, 1.15, 1);
     });
 
-    // Priority 3 (High) for Great Rasgan, Priority 2 for Small Rasgan
     bus.on('special:rasgan_cast', (d) => {
       const isSmall = !!(d?.mini || d?.isSmall);
       this.speakCallout(isSmall ? 'RASGAN!' : 'GREAT RASGAN!', 0.68, 1.04, isSmall ? 2 : 3);
     });
 
-    // Priority 2 (Medium): Animal Summons
     bus.on('animal:summon', ({ id } = {}) => {
       const map = {
-        naag:    { phrase: 'SUMMON: NAAG!', sfx: 'naag_hiss', banner: 'SUMMON: NAAG!', sub: 'VIPER BIND' },
-        simha:   { phrase: 'SIMHA ROAR!',   sfx: 'simha_roar', banner: 'SIMHA ROAR!', sub: 'SOLAR LION' },
-        garuda:  { phrase: 'GARUDA DIVE!',  sfx: 'garuda_dive', banner: 'GARUDA DIVE!', sub: 'SKY TALON' },
-        vyaghra: { phrase: 'VYAGHRA RUSH!', sfx: 'vyaghra_rush', banner: 'VYAGHRA RUSH!', sub: 'TIGER SLASH' }
+        naag:    { phrase: 'NAAG — ABYSSAL DEVOUR!', sfx: 'naag_bind',     banner: 'SUMMON: NAAG!',    sub: 'ABYSSAL DEVOUR' },
+        simha:   { phrase: 'SIMHA ROAR!',            sfx: 'simha_roar',    banner: 'SIMHA ROAR!',      sub: 'KING OF DESTRUCTION' },
+        garuda:  { phrase: 'GARUDA — SKY DEVOURER!', sfx: 'garuda_screech',banner: 'GARUDA DIVE!',     sub: 'SKY DEVOURER' },
+        vyaghra: { phrase: 'VYAGHRA FANG!',          sfx: 'vyaghra_snarl', banner: 'VYAGHRA RUSH!',    sub: 'RAGNAROK TIGER FANG' }
       };
       const entry = map[String(id || '').toLowerCase()];
       if (entry) {
         this.play(entry.sfx);
         this.speakCallout(entry.phrase, 0.66, 1.05, 2);
-        bus.emit('banner:show', { title: entry.banner, sub: entry.sub, ms: 950 });
       }
     });
 
-    // Priority 3 (High): Form Evolutions
     bus.on(CONST.EVENTS.FORM_EVOLVE, (d) => {
       if (d?.stage >= 3) {
         this.speakCallout('ULTIMATE SOVEREIGN FORM!', 0.64, 0.96, 3);
@@ -88,6 +84,15 @@ export class SoundManager {
         this.speakCallout('AWAKENING — STAGE TWO!', 0.70, 1.02, 3);
       }
     });
+  }
+
+  // Brief anime silence dip right before a massive finisher detonation
+  silenceDrop(duration = 0.10) {
+    if (!this.ctx || !this.master || this.muted) return;
+    const t = this.ctx.currentTime;
+    this.master.gain.cancelScheduledValues(t);
+    this.master.gain.setTargetAtTime(0.06, t, 0.015);
+    this.master.gain.setTargetAtTime(0.62, t + duration, 0.025);
   }
 
   _pickVoice() {
@@ -117,19 +122,12 @@ export class SoundManager {
     }
   }
 
-  // priority: 1 = low (teleport), 2 = medium (summon/mini rasgan), 3 = high (great rasgan / form evolve)
   speakCallout(phrase, pitch = 0.70, rate = 1.06, priority = 2) {
     if (this.muted || !this.voiceEnabled || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const now = performance.now();
 
-    // Never interrupt an active higher-priority voice line mid-sentence!
-    if (now < this._activeVoiceUntil && priority < this._activeVoicePriority) {
-      return;
-    }
-    // Same-priority debounce (avoid rapid repeat spam)
-    if (now < this._activeVoiceUntil - 350 && priority === this._activeVoicePriority && priority < 3) {
-      return;
-    }
+    if (now < this._activeVoiceUntil && priority < this._activeVoicePriority) return;
+    if (now < this._activeVoiceUntil - 350 && priority === this._activeVoicePriority && priority < 3) return;
 
     try {
       this._pickVoice();
@@ -229,6 +227,13 @@ export class SoundManager {
     if (!this.ctx || this.ctx.state === 'suspended' || this.muted) return;
     if (!this._gate(id, 0.025)) return;
 
+    if (String(id).startsWith('fusion_')) {
+      this.tone(140, 0.55, 'sawtooth', 0.24, 2.2);
+      this.tone(420, 0.48, 'triangle', 0.18, 0.35, 0.06);
+      this.noise(0.50, 0.28, 2200, 'lowpass', 1.4, 220);
+      return;
+    }
+
     switch (id) {
       case 'hit':
         this.tone(165, 0.11, 'triangle', 0.24, 0.30);
@@ -278,9 +283,24 @@ export class SoundManager {
         this.tone(480, 0.11, 'triangle', 0.12, 1.9);
         break;
       case 'clone_spawn':
+      case 'clone_poof':
       case 'kawarimi':
-        this.noise(0.20, 0.20, 900, 'lowpass', 1.0, 240);
-        this.tone(260, 0.18, 'triangle', 0.16, 0.45);
+        this.noise(0.20, 0.22, 950, 'lowpass', 1.0, 220);
+        this.tone(260, 0.18, 'triangle', 0.16, 0.42);
+        break;
+      case 'clash_start':
+        this.tone(180, 0.45, 'sawtooth', 0.20, 1.8);
+        this.noise(0.35, 0.22, 2200, 'bandpass', 2.0, 800);
+        break;
+      case 'clash_tap':
+        this.tone(680, 0.06, 'triangle', 0.12, 1.35);
+        break;
+      case 'clash_win':
+        this.tone(240, 0.55, 'sawtooth', 0.24, 2.5);
+        this.tone(520, 0.45, 'sine', 0.18, 1.5, 0.08);
+        break;
+      case 'clash_lose':
+        this.tone(160, 0.45, 'sawtooth', 0.22, 0.35);
         break;
       case 'form_evolve':
       case 'ultimate_awaken':
@@ -294,14 +314,14 @@ export class SoundManager {
         this.noise(0.22, 0.16, 1600, 'bandpass', 1.5);
         break;
       case 'rasgan_charge':
-        this.tone(260, 0.45, 'sine', 0.16, 2.6);
-        this.tone(266, 0.45, 'triangle', 0.12, 2.7);
-        this.noise(0.40, 0.12, 2800, 'bandpass', 3.5, 4200);
+        this.tone(240, 0.65, 'sine', 0.18, 3.0);
+        this.tone(248, 0.65, 'triangle', 0.14, 3.1);
+        this.noise(0.60, 0.14, 2600, 'bandpass', 3.5, 4400);
         break;
       case 'great_rasgan_impact':
-        this.tone(135, 0.65, 'sine', 0.34, 0.22);
-        this.tone(190, 0.45, 'sawtooth', 0.20, 0.28);
-        this.noise(0.60, 0.30, 2000, 'lowpass', 1.2, 180);
+        this.tone(135, 0.72, 'sine', 0.38, 0.20);
+        this.tone(190, 0.48, 'sawtooth', 0.24, 0.25);
+        this.noise(0.65, 0.32, 2000, 'lowpass', 1.2, 160);
         this.tone(820, 0.32, 'triangle', 0.12, 0.4);
         break;
       case 'tejas_thunder':
@@ -310,35 +330,44 @@ export class SoundManager {
         this.tone(160, 0.36, 'sawtooth', 0.22, 0.25);
         break;
       case 'naag_hiss':
-        this.noise(0.38, 0.22, 3800, 'bandpass', 3.2, 2200);
-        this.tone(190, 0.22, 'triangle', 0.10, 0.6);
+      case 'naag_bind':
+        this.noise(0.42, 0.24, 3800, 'bandpass', 3.2, 2000);
+        this.tone(190, 0.26, 'triangle', 0.12, 0.55);
         break;
       case 'garuda_dive':
-        this.tone(1850, 0.24, 'sawtooth', 0.14, 0.58);
-        this.tone(1920, 0.22, 'triangle', 0.10, 0.62);
+      case 'garuda_screech':
+        this.tone(1850, 0.28, 'sawtooth', 0.16, 0.58);
+        this.tone(1920, 0.24, 'triangle', 0.12, 0.62);
         this.noise(0.28, 0.18, 2200, 'bandpass', 1.6, 480);
         break;
+      case 'garuda_slam':
+        this.tone(110, 0.42, 'sine', 0.32, 0.24);
+        this.noise(0.32, 0.28, 1200, 'lowpass', 1.2, 180);
+        break;
       case 'vyaghra_rush':
-        this.tone(135, 0.30, 'sawtooth', 0.18, 0.55);
-        this.noise(0.10, 0.18, 3200, 'bandpass', 2.4, 900, 0.0);
-        this.noise(0.10, 0.18, 3400, 'bandpass', 2.4, 900, 0.10);
-        this.noise(0.12, 0.20, 3600, 'bandpass', 2.4, 800, 0.20);
+      case 'vyaghra_snarl':
+        this.tone(135, 0.32, 'sawtooth', 0.20, 0.55);
+        this.noise(0.14, 0.20, 3200, 'bandpass', 2.4, 900);
+        break;
+      case 'tiger_slash':
+        this.noise(0.12, 0.22, 3600, 'bandpass', 2.6, 700);
+        this.tone(1520, 0.10, 'triangle', 0.12, 0.42);
         break;
       case 'agni_mouth_fire':
       case 'simha_roar':
-        this.tone(118, 0.44, 'sawtooth', 0.22, 0.48);
-        this.tone(124, 0.44, 'triangle', 0.16, 0.52);
-        this.noise(0.46, 0.26, 750, 'lowpass', 1.3, 240);
+        this.tone(118, 0.48, 'sawtooth', 0.24, 0.48);
+        this.tone(124, 0.48, 'triangle', 0.18, 0.52);
+        this.noise(0.50, 0.28, 750, 'lowpass', 1.3, 220);
         break;
       case 'jal_beam':
       case 'vayu_vortex':
-        this.noise(0.36, 0.22, 2200, 'bandpass', 2.5, 620);
-        this.tone(480, 0.28, 'sine', 0.14, 1.4);
+        this.noise(0.42, 0.24, 2200, 'bandpass', 2.5, 620);
+        this.tone(480, 0.32, 'sine', 0.14, 1.4);
         break;
       case 'prithvi_clap':
       case 'stone_clap':
-        this.tone(82, 0.40, 'sawtooth', 0.28, 0.32);
-        this.noise(0.30, 0.24, 520, 'lowpass', 1.0, 120);
+        this.tone(82, 0.44, 'sawtooth', 0.30, 0.30);
+        this.noise(0.34, 0.26, 520, 'lowpass', 1.0, 120);
         break;
       case 'ui_click':
       case 'ui_confirm':
@@ -368,7 +397,7 @@ export class SoundManager {
     const c = this.ctx;
     const g = c.createGain();
     g.gain.value = 0.0001;
-    g.gain.exponentialRampToValueAtTime(0.035, c.currentTime + 1.5);
+    g.gain.exponentialRampToValueAtTime(0.032, c.currentTime + 1.5);
     const f = c.createBiquadFilter();
     f.type = 'lowpass';
     f.frequency.value = 320;

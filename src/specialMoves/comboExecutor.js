@@ -1,9 +1,6 @@
-// src/specialMoves/comboExecutor.js
-// KAGE FLASH — Smart GREAT Button & 4-Slot Combo Executor
-// Defaults to Preset C3 (God Combo ending in great_rasgan),
-// supports live C1/C2/C3 switching via combo:preset_select / combo:select_preset,
-// extends Slot 4 Rasgan wait by +1.85s (2.25s total) so GREAT_END never cuts off the spline camera,
-// and triggers Small Rasgan (isSmall: true) when GREAT Charge === 0 and Energy >= 35.
+// KAGE FLASH — Zero-Overlap Sequenced 4-Phase GREAT Combo Choreography (Final Patch A)
+// Fix: re-asserts cinema:bars:true at start of Phase 3 so black letterbox bars stay seamlessly ON
+// right after Phase 2's Animal Summon finishes until the entire GREAT combo ends!
 
 import * as THREE from 'three';
 import { CONST } from '../core/constants.js';
@@ -12,6 +9,8 @@ import { bus } from '../core/eventBus.js';
 import { registry } from '../core/registry.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
 import { fireConeFX } from '../fx/fireCone.js';
+import { rasenganFX } from '../fx/shaderRasengan.js';
+import { cameraRig } from '../scene/cameraRig.js';
 
 const STORAGE_KEY = 'kage_flash_presets_v1';
 const SMALL_RASGAN_COST = 35;
@@ -30,7 +29,7 @@ export default {
   _ctxRef: null,
   _scene: null,
   _presets: [],
-  _activePresetIndex: 2, // Default active preset = C3 God Combo (great_rasgan)
+  _activePresetIndex: 2,
   _availability: { unlocked: false, charges: 1, max: 1 },
 
   _running: false,
@@ -54,7 +53,7 @@ export default {
 
     if (!this._bound) {
       this._bound = true;
-      bus.on('loop:tick', ({ dt }) => this.update(dt));
+      bus.on('loop:tick', ({ rawDt, dt }) => this.update(rawDt ?? dt ?? 0.016));
       bus.on('player:great_request', (d) => this._onGreatRequest(d));
       bus.on('great:availability', (a) => {
         if (a) this._availability = { ...this._availability, ...a };
@@ -187,21 +186,39 @@ export default {
       ? (target.position.x >= player.position.x ? 1 : -1)
       : (d?.facing || player.facing || 1);
 
-    const resolved = preset.blocks.map((id) => registry.get('blocks', id) || null);
-    if (resolved.some((b) => !b)) {
+    const bMob = registry.get('blocks', preset.blocks[0]);
+    const bMelee = registry.get('blocks', preset.blocks[1]);
+    const bAnimal = registry.get('blocks', preset.blocks[2]);
+    const bFin = registry.get('blocks', preset.blocks[3]);
+
+    if (!bMob || !bMelee || !bAnimal || !bFin) {
       bus.emit('ui:toast', { text: 'Invalid preset block' });
       return;
     }
 
+    const hasAnimal = bAnimal.animalId && bAnimal.animalId !== 'none';
+    const isRasganFin = bFin.fxType === 'rasgan' || String(bFin.id || '').includes('rasgan');
+
     const steps = [];
     let t = 0;
-    resolved.forEach((block, i) => {
-      const isLast = i === resolved.length - 1;
-      const isRasgan = block.fxType === 'rasgan' || String(block.id || '').includes('rasgan');
-      const duration = isRasgan ? 2.25 : (isLast ? 0.78 : 0.52);
-      steps.push({ block, index: i, time: t, duration, isLast });
-      t += duration;
-    });
+
+    steps.push({ phase: 'intro', time: t, duration: 0.90 });
+    t += 0.90;
+
+    if (hasAnimal) {
+      steps.push({ phase: 'animal', block: bAnimal, index: 2, time: t, duration: 2.65 });
+      t += 2.65;
+    }
+
+    steps.push({ phase: 'mobility', block: bMob, index: 0, time: t, duration: 0.48 });
+    t += 0.48;
+
+    steps.push({ phase: 'melee', block: bMelee, index: 1, time: t, duration: 0.52 });
+    t += 0.52;
+
+    const finDur = isRasganFin ? 2.40 : 1.95;
+    steps.push({ phase: 'finisher', block: bFin, index: 3, time: t, duration: finDur, isLast: true });
+    t += finDur;
 
     this._steps = steps;
     this._stepIndex = 0;
@@ -212,35 +229,25 @@ export default {
     this._totalDuration = t;
     this._presetSnapshot = preset;
 
-    const lastStep = steps[steps.length - 1];
-    this._qteStart = lastStep.time - 0.28;
-    this._qteEnd = lastStep.time + 0.14;
-
-    if (target && target.position && player) {
-      const dist = Math.hypot(target.position.x - player.position.x, (target.position.z || 0) - (player.position.z || 0));
-      if (dist > 4.5) {
-        player.position.x = THREE.MathUtils.clamp(
-          target.position.x - this._facing * 2.0,
-          -CONST.ARENA.BOUNDARY_X + 0.8,
-          CONST.ARENA.BOUNDARY_X - 0.8
-        );
-      }
-      player.facing = this._facing;
-    }
+    const finStep = steps[steps.length - 1];
+    this._qteStart = finStep.time - 0.30;
+    this._qteEnd = finStep.time + 0.16;
 
     if (player) {
+      player.facing = this._facing;
       player.iFrames = Math.max(player.iFrames || 0, this._totalDuration + 0.45);
       player.attackLock = Math.max(player.attackLock || 0, this._totalDuration);
     }
 
     bus.emit(CONST.EVENTS.GREAT_START, { preset: preset.name, blocks: preset.blocks });
-    bus.emit('silhouette:pulse', { seconds: Math.max(3.2, this._totalDuration + 0.5) });
-    bus.emit('camera:finisher', { duration: this._totalDuration, tiltDeg: 24, focusPos: target?.position?.clone?.() || null });
+    bus.emit('cinema:bars', { show: true });
+    bus.emit('silhouette:pulse', { seconds: Math.max(4.0, this._totalDuration) });
     bus.emit('sfx:play', { id: 'great_combo_start' });
     bus.emit('banner:show', { title: 'GREAT COMBO', sub: preset.name, ms: 1200 });
   },
 
-  update(dt) {
+  update(rawDt) {
+    const dt = Math.min(rawDt || 0.016, 0.05);
     if (this._scene) fireConeFX.update?.(dt);
     if (!this._running) return;
     this._elapsed += dt;
@@ -248,44 +255,16 @@ export default {
 
     while (this._stepIndex < this._steps.length && this._elapsed >= this._steps[this._stepIndex].time) {
       const step = this._steps[this._stepIndex];
-      this._executeStep(step);
+      this._executePhase(step);
       this._stepIndex++;
     }
 
-    if (this._elapsed >= this._totalDuration + 0.35) {
+    if (this._elapsed >= this._totalDuration + 0.15) {
       this._finishCombo();
     }
   },
 
-  _playBlockMixamoClip(player, block) {
-    const id = String(block.id || '').toLowerCase();
-    if (block.fxType === 'animal') {
-      player.rig?.playFBXClip?.('magic_summon', { timeScale: 1.35, fade: 0.08, lock: true });
-      bus.emit('camera:summon', { duration: 0.85, focusPos: player.position.clone() });
-    } else if (id.includes('agni')) {
-      player.rig?.playFBXClip?.('magic_agni', { timeScale: 1.35, fade: 0.08, lock: true });
-    } else if (id.includes('jal') || id.includes('prithvi')) {
-      player.rig?.playFBXClip?.('magic_beam', { timeScale: 1.35, fade: 0.08, lock: true });
-    } else if (id.includes('vayu') || id.includes('tejas') || block.fxType === 'fusion') {
-      player.rig?.playFBXClip?.('magic_area', { timeScale: 1.35, fade: 0.08, lock: true });
-    } else if (block.fxType === 'teleport' || id.includes('shadow') || id.includes('flash')) {
-      player.rig?.playFBXClip?.('sprint_dash', { timeScale: 1.75, fade: 0.06, lock: true });
-      bus.emit('camera:teleport_flash');
-    } else if (id.includes('blade') || id.includes('slash')) {
-      player.rig?.playFBXClip?.('sword_combo', { timeScale: 1.25, fade: 0.08, lock: true });
-    } else if (id.includes('uppercut')) {
-      player.rig?.playFBXClip?.('uppercut', { timeScale: 1.20, fade: 0.08, lock: true });
-    } else if (id.includes('sweep')) {
-      player.rig?.playFBXClip?.('kick_low', { timeScale: 1.25, fade: 0.08, lock: true });
-    } else if (id.includes('kick')) {
-      player.rig?.playFBXClip?.('kick_high', { timeScale: 1.25, fade: 0.08, lock: true });
-    } else {
-      player.rig?.playFBXClip?.('punch', { timeScale: 1.20, fade: 0.08, lock: true });
-    }
-  },
-
-  _executeStep(step) {
-    const block = step.block;
+  _executePhase(step) {
     const ctx = this._ctxRef;
     const player = ctx?.player;
     if (!ctx || !player) return;
@@ -297,116 +276,112 @@ export default {
       this._target = target;
     }
 
-    if (target && target.position) {
-      const dist = Math.hypot(target.position.x - player.position.x, (target.position.z || 0) - (player.position.z || 0));
-      if (dist > 3.6 && block.fxType !== 'teleport') {
+    if (step.phase === 'intro') {
+      player.anim?.play?.('magic_summon', { force: true, lock: true, timeScale: 1.8 });
+      bus.emit('time:slowmo_request', { scale: 0.45, duration: 0.85 });
+      rasenganFX.spawnGroundSeal({
+        position: player.position.clone(),
+        duration: 1.2,
+        colorA: 0x00e5ff,
+        colorB: 0xffd166,
+        tiltCamera: true
+      });
+      return;
+    }
+
+    if (step.phase === 'animal') {
+      bus.emit('time:slowmo_request', { scale: 0.35, duration: 1.8 });
+      bus.emit('animal:summon', { id: step.block.animalId, ctx: { ...ctx, target } });
+      return;
+    }
+
+    if (step.phase === 'mobility') {
+      // Seamless Cinema Bars handoff right after Phase 2 Animal Summon ends!
+      bus.emit('cinema:bars', { show: true });
+      cameraRig.setSpeedLines(true);
+      bus.emit('time:slowmo_request', { scale: 0.55, duration: 0.90 });
+      player.anim?.play?.('sprint_dash', { force: true, lock: true, timeScale: 1.8, duration: 0.35 });
+      player.rig?.dashGhost?.(0xffd166);
+      if (target?.position) {
         player.position.x = THREE.MathUtils.clamp(
-          target.position.x - this._facing * 1.8,
+          target.position.x - this._facing * 1.75,
           -CONST.ARENA.BOUNDARY_X + 0.8,
           CONST.ARENA.BOUNDARY_X - 0.8
         );
       }
-    }
-
-    if (block.fxType === 'rasgan' || String(block.id || '').includes('rasgan')) {
-      bus.emit('special:rasgan_cast', { ctx, target, free: true, mini: false, isSmall: false });
+      bus.emit(CONST.EVENTS.TELEPORT_FLASH, { pos: player.position.clone() });
       return;
     }
 
-    this._playBlockMixamoClip(player, block);
+    if (step.phase === 'melee') {
+      bus.emit('cinema:bars', { show: true });
+      cameraRig.setSpeedLines(false);
+      const b = step.block;
+      const anim = String(b.id || '').includes('uppercut')
+        ? 'uppercut'
+        : (String(b.id || '').includes('sweep') ? 'kick_low' : (String(b.id || '').includes('kick') ? 'kick_high' : 'slash'));
+      player.anim?.play?.(anim, { force: true, lock: true });
 
-    bus.emit(CONST.EVENTS.GREAT_STEP, {
-      index: step.index,
-      slot: step.index + 1,
-      blockId: block.id,
-      block,
-      pos: target?.position?.clone?.() || player.position.clone(),
-      elementColor: block.color,
-      heavy: !!block.heavy
-    });
-    bus.emit('camera:shake_request', { amount: block.heavy ? 0.35 : 0.16 });
-
-    const baseDmg = (block.damage || 0) * (ctx.getFormStats?.()?.damageMul || 1);
-
-    if (block.fxType === 'animal' && block.animalId && block.animalId !== 'none') {
-      bus.emit('animal:summon', { id: block.animalId, ctx: { ...ctx, target } });
-      return;
-    }
-
-    const enemies = ctx.enemies || [];
-    const targets = [];
-    if (target && target.isEnemy !== player.isEnemy) targets.push(target);
-    if (block.fxType === 'finisher' || block.fxType === 'fusion' || block.id === 'vayu_air_vortex') {
-      for (const e of enemies) {
-        if (!e || e.alive === false || e.isEnemy === player.isEnemy) continue;
-        if (!targets.includes(e)) {
-          const d = target
-            ? Math.hypot(e.position.x - target.position.x, (e.position.z || 0) - (target.position.z || 0))
-            : 0;
-          if (!target || d <= 6.2) targets.push(e);
-        }
-      }
-    }
-
-    const qteMul = step.isLast && this._qteSuccess ? 1 + COMBAT_BALANCE.GREAT_COMBO.QTE_DAMAGE_BOOST : 1;
-    const dmgEach = baseDmg * qteMul;
-
-    for (const e of targets) {
-      if (!e || e.alive === false) continue;
-      const isMain = e === target;
-      bus.emit('enemy:damage', {
-        enemy: e,
-        attacker: player,
-        amount: isMain ? dmgEach : dmgEach * 0.55,
-        heavy: !!block.heavy,
-        crit: !!block.crit || (step.isLast && this._qteSuccess),
-        element: block.element || 'tejas',
-        knockback: { x: this._facing * (block.heavy ? 3.8 : 2.0), z: 0 }
-      });
-      e.hitStun = Math.max(e.hitStun || 0, block.heavy ? 0.55 : 0.22);
-
-      bus.emit('slash:spawn', {
-        position: new THREE.Vector3(e.position.x, 1.2, e.position.z || 0),
-        facing: this._facing,
-        tiltZ: (Math.random() - 0.5) * 0.8,
-        color: block.color || 0x00f5d4,
-        scale: block.heavy ? 1.25 : 0.95,
-        life: 0.22,
-        spin: (Math.random() < 0.5 ? 1 : -1) * 4.5
-      });
-    }
-
-    if (block.fxType === 'finisher' || block.fxType === 'fusion') {
-      bus.emit('hitstop:request', {
-        duration: COMBAT_BALANCE.HIT_STOP.FINISHER_DURATION,
-        scale: COMBAT_BALANCE.HIT_STOP.FINISHER_SCALE
-      });
-      bus.emit('silhouette:pulse', { seconds: 2.5 });
-      bus.emit('banner:show', { title: block.name.toUpperCase(), sub: 'GREAT FINISHER', ms: 900 });
-      if (target?.position) {
-        bus.emit('great:step', {
-          pos: new THREE.Vector3(target.position.x, 0.02, target.position.z || 0),
-          elementColor: block.color
+      const baseDmg = (b.damage || 40) * (ctx.getFormStats?.()?.damageMul || 1);
+      if (target && target.alive !== false) {
+        bus.emit('enemy:damage', {
+          enemy: target,
+          attacker: player,
+          amount: baseDmg,
+          heavy: true,
+          element: b.element || 'tejas',
+          knockback: { x: this._facing * 2.2, z: 0 }
+        });
+        bus.emit('slash:spawn', {
+          position: target.position.clone().setY(1.25),
+          facing: this._facing,
+          color: b.color || 0x00e5ff,
+          scale: 1.4,
+          life: 0.25
         });
       }
+      bus.emit('camera:shake_request', { amount: 0.34, dirX: this._facing });
+      bus.emit('sfx:play', { id: 'heavy_hit' });
+      return;
     }
 
-    if (block.fxType === 'teleport' && player) {
-      player.iFrames = Math.max(player.iFrames || 0, 0.3);
-      bus.emit(CONST.EVENTS.TELEPORT_FLASH, { pos: player.position.clone() });
-    }
+    if (step.phase === 'finisher') {
+      bus.emit('cinema:bars', { show: true });
+      const b = step.block;
+      const bid = String(b.id || '').toLowerCase();
 
-    if (block.fxType === 'launch' && target) {
-      target._launched = true;
-    }
+      if (b.fxType === 'rasgan' || bid.includes('rasgan')) {
+        bus.emit('special:rasgan_cast', { ctx, target, free: true, mini: false, isSmall: false });
+        return;
+      }
 
-    bus.emit('sfx:play', { id: block.heavy ? 'heavy_hit' : 'hit' });
+      const elId = b.element || (bid.includes('agni') ? 'agni' : bid.includes('jal') ? 'jal' : bid.includes('vayu') ? 'vayu' : bid.includes('prithvi') ? 'prithvi' : 'tejas');
+      const power = registry.get('powers', elId);
+      if (power?.cast) {
+        power._cd = 0;
+        power.cast({ ...ctx, target });
+      }
+      bus.emit(CONST.EVENTS.GREAT_STEP, {
+        index: step.index,
+        slot: 4,
+        blockId: b.id,
+        block: b,
+        pos: target?.position?.clone?.() || player.position.clone(),
+        elementColor: b.color,
+        heavy: true
+      });
+    }
   },
 
   _finishCombo() {
     const preset = this._presetSnapshot;
+    const player = this._ctxRef?.player;
     this._running = false;
     this._qteActive = false;
+
+    if (player) player.attackLock = 0;
+    bus.emit('cinema:bars', { show: false });
+    cameraRig.setSpeedLines(false);
 
     let synergyLabel = null;
     if (preset && preset.blocks && preset.blocks.length === 4) {
@@ -459,6 +434,9 @@ export default {
     this._steps = [];
     this._qteActive = false;
     this._target = null;
+    if (this._ctxRef?.player) this._ctxRef.player.attackLock = 0;
+    bus.emit('cinema:bars', { show: false });
+    cameraRig.setSpeedLines(false);
     bus.emit(CONST.EVENTS.GREAT_END, { cancelled: true });
   },
 

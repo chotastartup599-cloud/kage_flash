@@ -1,11 +1,11 @@
-// KAGE FLASH — Pooled Glowing Slash Arc / Weapon Trail VFX
-// Zero external texture/assets; additive crescent ribbons using procedural arc mesh + particle sparks.
+// src/fx/slashTrails.js
+// KAGE FLASH — Pooled Glowing Slash Arc / Weapon Trail VFX (rawDt Fluid Slow-Mo + Bloom Glow)
 
 import * as THREE from 'three';
 import { bus } from '../core/eventBus.js';
 import { CONST } from '../core/constants.js';
 
-const MAX_TRAILS = 12;
+const MAX_TRAILS = 14;
 
 export class SlashTrails {
   constructor() {
@@ -15,6 +15,7 @@ export class SlashTrails {
     this.active = [];
     this.sparks = [];
     this._initialized = false;
+    this._bound = false;
     this._arcGeo = null;
     this._sparkGeo = null;
   }
@@ -27,7 +28,6 @@ export class SlashTrails {
     this.group.name = 'SlashTrailsFX';
     scene.add(this.group);
 
-    // Procedural crescent arc geometry (扇形 ring segment)
     this._arcGeo = this._makeArcGeometry(1.6, 0.55, 24);
     this._sparkGeo = new THREE.OctahedronGeometry(0.06, 0);
 
@@ -47,6 +47,11 @@ export class SlashTrails {
       this.pool.push({ mesh, mat, active: false });
     }
 
+    if (!this._bound) {
+      this._bound = true;
+      bus.on('loop:tick', ({ rawDt }) => this._tickRaw(rawDt ?? 0.016));
+    }
+
     bus.on(CONST.EVENTS.HIT_LANDED, (d) => {
       this.spawnHitSparks(d?.pos || null, d?.element || 'tejas', d?.crit ? 1.6 : 1.0);
     });
@@ -55,11 +60,9 @@ export class SlashTrails {
   }
 
   _makeArcGeometry(radius, thickness, segments) {
-    const geo = new THREE.RingGeometry(radius - thickness, radius, segments, 1, 0, Math.PI * 0.95);
-    return geo;
+    return new THREE.RingGeometry(radius - thickness, radius, segments, 1, 0, Math.PI * 0.95);
   }
 
-  // Spawn glowing crescent slash at position with yaw & tilt
   spawnSlash({ position, facing = 1, tiltZ = 0, color = 0x00f5d4, scale = 1, life = 0.24, spin = 0 }) {
     if (!position) return;
     const item = this.pool.find((p) => !p.active);
@@ -73,7 +76,7 @@ export class SlashTrails {
     item.mesh.position.set(position.x, (position.y ?? 1.15), (position.z ?? 0));
     item.mesh.rotation.set(0, facing >= 0 ? 0 : Math.PI, tiltZ);
     item.mesh.scale.setScalar(scale);
-    item.mat.color.setHex(color);
+    item.mat.color.setHex(color).multiplyScalar(1.45);
     item.mat.opacity = 0.95;
     this.active.push(item);
   }
@@ -85,7 +88,7 @@ export class SlashTrails {
     const p = pos || new THREE.Vector3(0, 1.2, 0);
     for (let i = 0; i < count; i++) {
       const mat = new THREE.MeshBasicMaterial({
-        color: el.color2 || 0xffe066,
+        color: new THREE.Color(el.color2 || 0xffe066).multiplyScalar(1.4),
         transparent: true,
         opacity: 1,
         blending: THREE.AdditiveBlending,
@@ -102,13 +105,15 @@ export class SlashTrails {
         mat,
         vel: new THREE.Vector3(Math.cos(a) * Math.cos(b) * speed, Math.sin(b) * speed + 2.5, Math.sin(a) * Math.cos(b) * speed),
         age: 0,
-        life: 0.22 + Math.random() * 0.14
+        life: 0.24 + Math.random() * 0.14
       });
     }
   }
 
-  update(dt) {
-    // Update active slash arcs
+  update() {}
+
+  _tickRaw(rawDt) {
+    const dt = Math.min(rawDt || 0.016, 0.05);
     for (let i = this.active.length - 1; i >= 0; i--) {
       const it = this.active[i];
       it.age += dt;
@@ -121,12 +126,10 @@ export class SlashTrails {
         continue;
       }
       it.mesh.rotation.z += it.spin * dt;
-      const s = 0.85 + k * 0.45;
-      it.mesh.scale.setScalar(s);
+      it.mesh.scale.setScalar(0.85 + k * 0.45);
       it.mat.opacity = 0.95 * (1 - k);
     }
 
-    // Update sparks
     for (let i = this.sparks.length - 1; i >= 0; i--) {
       const sp = this.sparks[i];
       sp.age += dt;

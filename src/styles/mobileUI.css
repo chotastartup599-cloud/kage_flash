@@ -1,5 +1,6 @@
 /* ==========================================================================
    KAGE FLASH — Non-Blocking Banner/Combo + Mobile Landscape & Safe-Area CSS
+   (No !important overrides on .kf-joy-base position so JS floating touch works)
    ========================================================================== */
 
 #kf-banner-layer {
@@ -43,16 +44,29 @@
   margin-top: 2px;
 }
 
-/* Upper-right Combo Counter (never overlaps bottom-right ATK button) */
 .kf-hud-right {
-  top: 86px !important;
-  right: 18px !important;
+  top: 88px !important;
+  right: max(14px, env(safe-area-inset-right)) !important;
   bottom: auto !important;
   align-items: flex-end !important;
 }
 
 .kf-combo-pop {
   font-size: clamp(18px, 3vw, 26px) !important;
+}
+
+.kf-hud-util {
+  position: fixed !important;
+  top: 56px !important;
+  right: max(14px, env(safe-area-inset-right)) !important;
+  left: auto !important;
+  transform: none !important;
+  gap: 6px !important;
+}
+
+.kf-util-btn {
+  font-size: 10px !important;
+  padding: 4px 9px !important;
 }
 
 /* Portrait Orientation Warning Overlay */
@@ -78,15 +92,15 @@
   }
 }
 
-/* Mobile & Tablet Landscape Fit */
+/* Mobile & Tablet Landscape Safe-Area Fit */
 @media screen and (max-width: 960px), screen and (max-height: 520px) {
   .kf-hud-top {
-    padding: 22px max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left)) !important;
+    padding: 10px max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left)) !important;
     gap: 8px !important;
   }
 
   .kf-fighter-card {
-    width: 40% !important;
+    width: 39% !important;
     gap: 7px !important;
   }
 
@@ -105,7 +119,7 @@
   }
 
   .kf-hud-center {
-    min-width: 76px !important;
+    min-width: 82px !important;
   }
 
   .kf-timer {
@@ -122,7 +136,7 @@
   }
 
   .kf-boss-bar {
-    top: 66px !important;
+    top: 72px !important;
     width: min(300px, 52vw) !important;
   }
 
@@ -140,23 +154,28 @@
   }
 
   .kf-hud-right {
-    top: 62px !important;
+    top: 86px !important;
     bottom: auto !important;
     right: max(12px, env(safe-area-inset-right)) !important;
     gap: 5px !important;
-    transform: scale(0.82);
+    transform: scale(0.84);
     transform-origin: top right;
   }
 
   .kf-form-btn {
-    top: 68px !important;
+    top: 82px !important;
     left: 50% !important;
     right: auto !important;
     transform: translateX(-50%) !important;
   }
 
+  .kf-touch-btn {
+    width: clamp(46px, 8.2vw, 62px) !important;
+    height: clamp(46px, 8.2vw, 62px) !important;
+  }
+
   #kf-banner-layer {
-    top: 64px !important;
+    top: 76px !important;
   }
 
   #kf-toast-layer {

@@ -1,6 +1,7 @@
-// KAGE FLASH — 2400 HP Long-Match Health System (3600 HP Sovereign Boss)
-// Supports Infinite Survival wave HP preservation, +35% HP wave clear heal,
-// and strict anti-self-damage (attacker.isEnemy !== target.isEnemy && attacker.id !== target.id).
+// src/stats/healthSystem.js
+// KAGE FLASH — 2400 HP Health System (3600 Boss) + 0.30s Player Hitstun AttackLock
+// Sets player.attackLock = Math.max(player.attackLock || 0, 0.30) whenever taking unblocked damage,
+// supports Survival wave HP preservation, +35% HP heal, and strict anti-self-damage.
 
 import { CONST } from '../core/constants.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
@@ -125,6 +126,11 @@ export class HealthSystem {
     p.hitStun = heavy ? 0.38 : 0.16;
     p.iFrames = Math.max(p.iFrames || 0, 0.12);
 
+    // Prevent player from attacking mid-flinch when taking unblocked damage
+    if (!p.blocking) {
+      p.attackLock = Math.max(p.attackLock || 0, 0.30);
+    }
+
     bus.emit(CONST.EVENTS.PLAYER_DAMAGED, {
       amount: dmg,
       hp: p.hp,
@@ -195,7 +201,6 @@ export class HealthSystem {
     if (!isDojo && e.hp <= 0) {
       e.alive = false;
       bus.emit('enemy:ko', { enemy: e, element });
-      // Support damageable Survival Shadow Clones without ending main wave
       if (!e.isClone) {
         this._checkAllEnemiesKO();
       }
@@ -221,6 +226,7 @@ export class HealthSystem {
       p._lowHpBoostGiven = false;
       p.iFrames = 0;
       p.hitStun = 0;
+      p.attackLock = 0;
     }
     for (const e of this.enemies) {
       if (!e) continue;

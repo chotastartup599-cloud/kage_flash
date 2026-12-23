@@ -1,7 +1,7 @@
-// KAGE FLASH — Hiraishin Kunai + 0.22s @ 0.32x Slow-Mo Yellow-Flash Teleport (Player & AI)
-// Pulses greatRasgan.gameClock smoothly to 0.32x for 0.22s, spawns golden lightning bolts,
-// origin dashGhost(), 0.16s whip-pan camera (camera:teleport_flash), exact behind-target facing,
-// and properly disposes cloned mark materials.
+// src/moves/kunaiTeleport.js
+// KAGE FLASH — Hiraishin Kunai + Visible Locked Sprint-Dash Teleport + Trimmed Slash
+// Plays 'sprint_dash' with { force: true, lock: true } on teleport so idle/walk never overwrites it,
+// uses trimmed 'slash' instead of untrimmed 'sword_combo', and keeps Z=0 aligned for 2.5D Shadow Fight.
 
 import * as THREE from 'three';
 import { gsap } from 'gsap';
@@ -9,7 +9,7 @@ import { CONST } from '../core/constants.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
 import { bus } from '../core/eventBus.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
-import { getEquippedWeapon } from '../characters/fighterRig.js';
+import { getEquippedWeapon, CLIP_SPEEDS } from '../characters/fighterRig.js';
 import greatRasgan from '../specialMoves/greatRasgan.js';
 
 const MAX_MARKS = 4;
@@ -65,7 +65,6 @@ export default {
   },
 
   _pulseSlowMo() {
-    // Only pulse gameClock if a full 4-beat Rasgan isn't currently controlling it
     if (greatRasgan.isActive?.()) return;
     this._slowMoTl?.kill();
     const tl = gsap.timeline();
@@ -129,7 +128,6 @@ export default {
     }
   },
 
-  // Unified behind-target Yellow/Crimson Flash Teleport for both Player and AI
   teleportBehindTarget(attacker, target, opts = {}) {
     if (!attacker) return false;
     const maxBound = CONST.ARENA.BOUNDARY_X - 0.8;
@@ -144,14 +142,13 @@ export default {
       const approachDir = target.position.x >= fromPos.x ? 1 : -1;
       let behindX = target.position.x + approachDir * 1.4;
       if (behindX > maxBound || behindX < -maxBound) {
-        target.position.x = THREE.MathUtils.clamp(target.position.x - approachDir * 1.0, -maxBound + 1.25, maxBound - 1.25);
-        behindX = target.position.x + approachDir * 1.4;
+        behindX = THREE.MathUtils.clamp(target.position.x - approachDir * 1.4, -maxBound, maxBound);
       }
-      dest.set(behindX, 0, (target.position.z || 0) + 0.12);
+      dest.set(behindX, 0, 0);
     }
 
     dest.x = THREE.MathUtils.clamp(dest.x, -maxBound, maxBound);
-    dest.z = THREE.MathUtils.clamp(dest.z || 0, -CONST.ARENA.BOUNDARY_Z + 0.8, CONST.ARENA.BOUNDARY_Z - 0.8);
+    dest.z = 0;
 
     attacker.position.copy(dest);
     attacker.iFrames = Math.max(attacker.iFrames || 0, 0.35);
@@ -159,6 +156,9 @@ export default {
     if (target?.position) {
       attacker.facing = target.position.x >= attacker.position.x ? 1 : -1;
     }
+
+    // Lock sprint_dash so idle/walk does not overwrite teleport dash on the next frame
+    attacker.anim?.play?.('sprint_dash', { force: true, lock: true, timeScale: CLIP_SPEEDS.sprint_dash || 1.8 });
 
     this._spawnGoldenLightningBolts(fromPos, dest, color);
     this._pulseSlowMo();
@@ -171,7 +171,7 @@ export default {
       ms: 750
     });
     bus.emit(CONST.EVENTS.SFX, { id: 'yellow_flash' });
-    bus.emit('camera:shake_request', { amount: 0.28 });
+    bus.emit('camera:shake_request', { amount: 0.28, dirX: attacker.facing || 1 });
     bus.emit('particle:burst', { position: dest.clone().setY(1.2), color, count: 18, speed: 5.5 });
     bus.emit('slash:spawn', {
       position: dest.clone().setY(1.25),
@@ -225,7 +225,7 @@ export default {
       dir = tPos.sub(startPos).normalize();
     }
 
-    player.rig?.playFBXClip?.('punch', { timeScale: 1.75, fade: 0.06, lock: false });
+    player.anim?.play?.('punch', { force: true, lock: true, timeScale: CLIP_SPEEDS.punch || 1.8 });
 
     let mesh = null;
     if (this._scene) {
@@ -254,7 +254,7 @@ export default {
     const clamped = new THREE.Vector3(
       THREE.MathUtils.clamp(pos.x, -CONST.ARENA.BOUNDARY_X + 0.5, CONST.ARENA.BOUNDARY_X - 0.5),
       0.03,
-      THREE.MathUtils.clamp(pos.z || 0, -CONST.ARENA.BOUNDARY_Z + 0.4, CONST.ARENA.BOUNDARY_Z - 0.4)
+      0
     );
 
     let mesh = null;
@@ -310,12 +310,13 @@ export default {
       const fromPos = player.position.clone();
       const dest = mark.pos.clone().setY(0);
       dest.x = THREE.MathUtils.clamp(dest.x, -CONST.ARENA.BOUNDARY_X + 0.8, CONST.ARENA.BOUNDARY_X - 0.8);
-      dest.z = THREE.MathUtils.clamp(dest.z || 0, -CONST.ARENA.BOUNDARY_Z + 0.8, CONST.ARENA.BOUNDARY_Z - 0.8);
+      dest.z = 0;
       player.rig?.dashGhost?.(0xffd166);
       player.position.copy(dest);
       if (player.target?.position) {
         player.facing = player.target.position.x >= player.position.x ? 1 : -1;
       }
+      player.anim?.play?.('sprint_dash', { force: true, lock: true, timeScale: CLIP_SPEEDS.sprint_dash || 1.8 });
       this._spawnGoldenLightningBolts(fromPos, dest, 0xffd166);
       this._pulseSlowMo();
       bus.emit(CONST.EVENTS.TELEPORT_FLASH, { from: fromPos, to: dest.clone() });
@@ -324,7 +325,12 @@ export default {
       bus.emit(CONST.EVENTS.SFX, { id: 'yellow_flash' });
     }
 
-    player.rig?.playFBXClip?.('sword_combo', { timeScale: 1.75, fade: 0.05, lock: true });
+    // Play trimmed slash after visible sprint_dash
+    setTimeout(() => {
+      if (player && player.alive !== false && !player.rig?._cinematicLock) {
+        player.anim?.play?.('slash', { force: true, lock: true, timeScale: CLIP_SPEEDS.slash || 2.0 });
+      }
+    }, 110);
 
     const idx = this._marks.indexOf(mark);
     if (idx >= 0) this._marks.splice(idx, 1);
@@ -342,7 +348,7 @@ export default {
         element: elId
       });
       if (attachedEnemy.alive !== false && attachedEnemy.hp > 0) {
-        attachedEnemy.rig?.playFBXClip?.('hit_heavy', { timeScale: 1.3, fade: 0.05, lock: true });
+        attachedEnemy.anim?.play?.('hit_heavy', { force: true, lock: true, timeScale: CLIP_SPEEDS.hit_heavy || 1.6 });
       }
       bus.emit('player:melee_hit', {
         target: attachedEnemy,
@@ -365,7 +371,8 @@ export default {
     const fromPos = ctx.player.position.clone();
     ctx.player.rig?.dashGhost?.(0xffd166);
     ctx.player.position.x = THREE.MathUtils.clamp(dest.x, -CONST.ARENA.BOUNDARY_X + 0.8, CONST.ARENA.BOUNDARY_X - 0.8);
-    ctx.player.position.z = THREE.MathUtils.clamp(dest.z || 0, -CONST.ARENA.BOUNDARY_Z + 0.8, CONST.ARENA.BOUNDARY_Z - 0.8);
+    ctx.player.position.z = 0;
+    ctx.player.anim?.play?.('sprint_dash', { force: true, lock: true, timeScale: CLIP_SPEEDS.sprint_dash || 1.8 });
     this._spawnGoldenLightningBolts(fromPos, ctx.player.position, 0xffd166);
     this._pulseSlowMo();
     bus.emit(CONST.EVENTS.TELEPORT_FLASH, { from: fromPos, to: ctx.player.position.clone() });
@@ -384,15 +391,15 @@ export default {
 
       let hitEnemy = null;
       if (k.target && k.target.alive !== false) {
-        const d = k.pos.distanceTo(new THREE.Vector3(k.target.position.x, 1.2, k.target.position.z || 0));
+        const d = k.pos.distanceTo(new THREE.Vector3(k.target.position.x, 1.2, 0));
         if (d < 1.15) hitEnemy = k.target;
       }
 
       if (hitEnemy || k.traveled >= k.maxRange || k.pos.y <= 0.1) {
         if (k.mesh && this._scene) this._scene.remove(k.mesh);
         const markPos = hitEnemy
-          ? new THREE.Vector3(hitEnemy.position.x, 0.03, hitEnemy.position.z || 0)
-          : new THREE.Vector3(k.pos.x, 0.03, k.pos.z);
+          ? new THREE.Vector3(hitEnemy.position.x, 0.03, 0)
+          : new THREE.Vector3(k.pos.x, 0.03, 0);
         this._spawnMark(markPos, hitEnemy);
         this._inFlight.splice(i, 1);
       }
@@ -402,7 +409,7 @@ export default {
       const m = this._marks[i];
       m.life -= dt;
       if (m.attachedEnemy && m.attachedEnemy.alive !== false && m.attachedEnemy.position && m.mesh) {
-        m.mesh.position.set(m.attachedEnemy.position.x, 0.03, m.attachedEnemy.position.z || 0);
+        m.mesh.position.set(m.attachedEnemy.position.x, 0.03, 0);
       }
       if (m.mesh) {
         m.mesh.rotation.z += dt * 2.2;

@@ -1,5 +1,5 @@
-// KAGE FLASH — Match Victory / Fallen Overlay + Round Banners
-// Shows on MATCH_END (and round result banners on ROUND_END).
+// KAGE FLASH — Match Victory / Fallen / Infinite Survival End-Screen Overlay
+// Displays WAVE REACHED & TOTAL KILLS when mode === 'survival' instead of ROUNDS: X - 1.
 
 import { CONST } from '../core/constants.js';
 import { bus } from '../core/eventBus.js';
@@ -30,7 +30,7 @@ export class VictoryScreen {
 
         <div class="kf-vic-stats">
           <div><b data-vic-mode>1v1</b><span>MODE</span></div>
-          <div><b data-vic-rounds>2 - 0</b><span>ROUNDS</span></div>
+          <div><b data-vic-rounds>2 - 0</b><span data-vic-rounds-label>ROUNDS</span></div>
           <div><b data-vic-learned>0</b><span>AI COPIED</span></div>
         </div>
 
@@ -111,20 +111,31 @@ export class VictoryScreen {
   _showMatchEnd(result) {
     if (!result) return;
     this._lastMatch = result;
-    const win = result.winner === 'player';
+    const isSurvival = result.mode === 'survival' || stateMachine.current === STATES.SURVIVAL;
+    const win = !isSurvival && result.winner === 'player';
     const card = this.root.querySelector('.kf-vic-card');
     card?.classList.toggle('fallen', !win);
 
-    const title = win ? 'VICTORY' : 'FALLEN';
-    const sub = result.isBossStage
-      ? (win ? 'SOVEREIGN DEFEATED!' : 'THE SOVEREIGN STANDS')
-      : (win ? 'MATCH WON' : 'DEFEATED — TRY AGAIN');
+    const title = isSurvival ? 'SURVIVAL OVER' : (win ? 'VICTORY' : 'FALLEN');
+    const sub = isSurvival
+      ? `WAVE REACHED: ${result.wave ?? 1} | TOTAL KILLS: ${result.kills ?? 0}`
+      : (result.isBossStage
+          ? (win ? 'SOVEREIGN DEFEATED!' : 'THE SOVEREIGN STANDS')
+          : (win ? 'MATCH WON' : 'DEFEATED — TRY AGAIN'));
 
     this.root.querySelector('[data-vic-title]').textContent = title;
     this.root.querySelector('[data-vic-sub]').textContent = sub;
     this.root.querySelector('[data-vic-mode]').textContent = (result.mode || '1v1').toUpperCase();
-    this.root.querySelector('[data-vic-rounds]').textContent =
-      `${result.roundWins?.player ?? 0} - ${result.roundWins?.enemy ?? 0}`;
+
+    const roundsEl = this.root.querySelector('[data-vic-rounds]');
+    const labelEl = this.root.querySelector('[data-vic-rounds-label]');
+    if (isSurvival) {
+      if (roundsEl) roundsEl.textContent = `W${result.wave ?? 1} / K${result.kills ?? 0}`;
+      if (labelEl) labelEl.textContent = 'WAVE / KILLS';
+    } else {
+      if (roundsEl) roundsEl.textContent = `${result.roundWins?.player ?? 0} - ${result.roundWins?.enemy ?? 0}`;
+      if (labelEl) labelEl.textContent = 'ROUNDS';
+    }
 
     const deck = copyNinjaMemory.getDeck();
     this.root.querySelector('[data-vic-learned]').textContent = String(deck.length);

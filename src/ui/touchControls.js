@@ -1,5 +1,7 @@
-// KAGE FLASH — 6-Sector Visual Joystick + ELM Hold Chakra Wheel / Tap Elemental Attack + PC Key Badges
-// Tap ELM (< 0.22s): casts active Element / Fusion attack; Hold ELM (>= 0.22s): opens 5-Element Chakra Wheel.
+// src/ui/touchControls.js
+// KAGE FLASH — Left Floating 8-Sector Joystick + Toggle ELM Wheel + Secondary CAST Trigger
+// Single Tap ELM opens/locks the Spinning 5-Element Chakra Wheel;
+// Double-Tap ELM or tapping the compact secondary ⚡CAST orb unleashes active Element / Fusion jutsu!
 
 import { CONST } from '../core/constants.js';
 import { bus } from '../core/eventBus.js';
@@ -26,16 +28,15 @@ export class TouchControls {
     this.joyKnob = null;
     this.joyId = null;
     this.joyOrigin = { x: 0, y: 0 };
+    this._joyRadius = 48;
     this.buttons = new Map();
+    this.castOrb = null;
     this.formBtn = null;
     this.utilBar = null;
     this.visible = false;
     this._initialized = false;
     this._stylesInjected = false;
     this._unsubs = [];
-    this._elmHoldTimer = null;
-    this._elmHeldOpen = false;
-    this._elmPointerDown = false;
   }
 
   init(parentEl = document.body) {
@@ -54,8 +55,9 @@ export class TouchControls {
     this.joyBase.className = 'kf-joy-base kf-hidden';
     this.joyBase.innerHTML = `
       <span class="kf-joy-sector" style="transform:translate(-50%,-50%) rotate(0deg)"></span>
-      <span class="kf-joy-sector" style="transform:translate(-50%,-50%) rotate(60deg)"></span>
-      <span class="kf-joy-sector" style="transform:translate(-50%,-50%) rotate(120deg)"></span>
+      <span class="kf-joy-sector" style="transform:translate(-50%,-50%) rotate(45deg)"></span>
+      <span class="kf-joy-sector" style="transform:translate(-50%,-50%) rotate(90deg)"></span>
+      <span class="kf-joy-sector" style="transform:translate(-50%,-50%) rotate(135deg)"></span>
     `;
     this.joyKnob = document.createElement('div');
     this.joyKnob.className = 'kf-joy-knob';
@@ -80,36 +82,15 @@ export class TouchControls {
       btn.innerHTML = `<span class="kf-pc-key">[${def.pc}]</span><b>${def.label}</b><small>${def.sub}</small>`;
 
       if (def.action === CONST.ACTIONS.ELEMENT) {
-        const onElmDown = (e) => {
+        // Single Tap ELM toggles & locks Spinning Wheel; Double-Tap casts!
+        btn.addEventListener('pointerdown', (e) => {
           e.preventDefault();
-          try { btn.setPointerCapture(e.pointerId); } catch (_) {}
           btn.classList.add('kf-down');
-          this._elmPointerDown = true;
-          this._elmHeldOpen = false;
-          clearTimeout(this._elmHoldTimer);
-          this._elmHoldTimer = setTimeout(() => {
-            if (this._elmPointerDown) {
-              this._elmHeldOpen = true;
-              elementManager.openWheel();
-            }
-          }, 220);
-        };
-        const onElmUp = () => {
-          if (!this._elmPointerDown) return;
-          this._elmPointerDown = false;
-          btn.classList.remove('kf-down');
-          clearTimeout(this._elmHoldTimer);
-          if (this._elmHeldOpen || elementManager.isWheelOpen()) {
-            this._elmHeldOpen = false;
-            elementManager.closeWheel(true);
-          } else {
-            elementManager.castSignature();
-          }
-        };
-        btn.addEventListener('pointerdown', onElmDown);
-        btn.addEventListener('pointerup', onElmUp);
-        btn.addEventListener('pointercancel', onElmUp);
-        btn.addEventListener('lostpointercapture', onElmUp);
+          elementManager.handleElmTap();
+        });
+        const onUp = () => btn.classList.remove('kf-down');
+        btn.addEventListener('pointerup', onUp);
+        btn.addEventListener('pointercancel', onUp);
       } else {
         const onDown = (e) => {
           e.preventDefault();
@@ -132,6 +113,19 @@ export class TouchControls {
       this.zoneActions.appendChild(btn);
       this.buttons.set(def.action, btn);
     }
+
+    // Secondary compact CAST orb above ELM when wheel is closed
+    this.castOrb = document.createElement('button');
+    this.castOrb.type = 'button';
+    this.castOrb.className = 'kf-elem-cast-orb';
+    this.castOrb.innerHTML = `⚡<span>CAST</span>`;
+    this.castOrb.title = 'Cast Active Element / Fusion (Double-Tap ELM)';
+    this.castOrb.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      elementManager.castSignature();
+    });
+    this.zoneActions.appendChild(this.castOrb);
 
     this.formBtn = document.createElement('button');
     this.formBtn.className = 'kf-form-btn kf-hidden';
@@ -179,53 +173,71 @@ export class TouchControls {
       }
       .kf-zone-move {
         position: absolute; left: 0; top: 0; bottom: 0;
-        width: clamp(180px, 44vw, 420px);
+        width: 44vw;
         pointer-events: auto; touch-action: none;
       }
       .kf-zone-actions {
         position: absolute; right: 0; bottom: 0;
-        width: clamp(220px, 50vw, 420px);
-        height: clamp(160px, 48vh, 260px);
+        width: clamp(210px, 46vw, 340px);
+        height: clamp(160px, 46vh, 250px);
         pointer-events: none;
       }
       .kf-joy-base {
-        position: absolute;
-        width: clamp(88px, 24vh, 124px);
-        height: clamp(88px, 24vh, 124px);
+        position: fixed;
+        width: clamp(104px, 16vw, 134px);
+        height: clamp(104px, 16vw, 134px);
         border-radius: 50%;
         transform: translate(-50%, -50%);
-        border: 2px solid rgba(255, 209, 102, 0.58);
-        background: radial-gradient(circle, rgba(255,209,102,0.12), rgba(0,0,0,0.38));
-        box-shadow: 0 0 18px rgba(255, 209, 102, 0.25);
-        pointer-events: none; overflow: hidden;
+        pointer-events: none;
+        border: 2px solid rgba(255, 209, 102, 0.78);
+        background:
+          radial-gradient(circle, rgba(255,209,102,0.14), rgba(6,10,18,0.82)),
+          repeating-conic-gradient(from -22.5deg, transparent 0deg 43deg, rgba(255,209,102,0.22) 44deg 45deg);
+        box-shadow: 0 0 22px rgba(255, 209, 102, 0.35), inset 0 0 16px rgba(255, 209, 102, 0.20);
+        overflow: hidden;
       }
       .kf-joy-sector {
         position: absolute; left: 50%; top: 50%;
         width: 100%; height: 1px;
-        background: rgba(255, 209, 102, 0.26);
+        background: rgba(255, 209, 102, 0.34);
         pointer-events: none;
       }
       .kf-joy-knob {
         position: absolute; left: 50%; top: 50%; z-index: 2;
-        width: clamp(34px, 9.5vh, 48px);
-        height: clamp(34px, 9.5vh, 48px);
+        width: 38%; height: 38%;
         border-radius: 50%; transform: translate(-50%, -50%);
-        background: rgba(255, 209, 102, 0.80);
-        box-shadow: 0 0 14px rgba(255, 107, 53, 0.85);
+        background: radial-gradient(circle, #fff3c4 0%, #ffd166 55%, #ff6b35 100%);
+        box-shadow: 0 0 16px rgba(255, 166, 48, 0.9);
+        pointer-events: none;
       }
       .kf-touch-btn {
         position: absolute; border-radius: 50%; pointer-events: auto;
         touch-action: none; display: flex; flex-direction: column;
         align-items: center; justify-content: center;
+        width: clamp(46px, 8.2vw, 62px); height: clamp(46px, 8.2vw, 62px);
         border: 2px solid rgba(255,255,255,0.28);
-        background: rgba(8, 14, 20, 0.74);
+        background: rgba(8, 14, 20, 0.76);
         color: #fff; user-select: none; overflow: visible;
         box-shadow: 0 0 14px rgba(0,0,0,0.6), inset 0 0 12px rgba(255,255,255,0.06);
         transition: transform 0.06s ease, filter 0.06s ease;
       }
-      .kf-touch-btn b { font-size: clamp(10px, 2.8vh, 14px); letter-spacing: 0.8px; font-weight: 800; line-height: 1; }
-      .kf-touch-btn small { font-size: clamp(7px, 1.9vh, 10px); opacity: 0.82; letter-spacing: 0.4px; margin-top: 2px; }
+      .kf-touch-btn b { font-size: clamp(9px, 2.2vh, 13px); letter-spacing: 0.7px; font-weight: 800; line-height: 1; }
+      .kf-touch-btn small { font-size: clamp(7px, 1.5vh, 9px); opacity: 0.82; letter-spacing: 0.3px; margin-top: 2px; }
       .kf-touch-btn.kf-down { transform: scale(0.91); filter: brightness(1.45); }
+
+      .kf-elem-cast-orb {
+        position: absolute;
+        right: calc(92px + env(safe-area-inset-right));
+        bottom: calc(144px + env(safe-area-inset-bottom));
+        pointer-events: auto; touch-action: none;
+        display: inline-flex; align-items: center; gap: 3px;
+        padding: 4px 10px; border-radius: 14px; cursor: pointer;
+        background: rgba(8, 28, 42, 0.9); color: #90e0ef;
+        border: 1.5px solid #00e5ff; font-family: inherit;
+        font-size: 10px; font-weight: 900; letter-spacing: 0.8px;
+        box-shadow: 0 0 12px rgba(0, 229, 255, 0.45);
+      }
+      .kf-elem-cast-orb:active { transform: scale(0.92); filter: brightness(1.4); }
 
       .kf-pc-key {
         display: none;
@@ -240,43 +252,37 @@ export class TouchControls {
       .kf-pc-key.inline { position: static; margin-left: 6px; background: rgba(5,7,10,0.85); }
       @media (pointer: fine) {
         .kf-pc-key { display: inline-block; }
-        .kf-zone-move { width: 32%; }
+        .kf-zone-move { width: 32vw; }
       }
 
       .kf-btn-punch {
-        width: clamp(56px, 16.5vh, 82px); height: clamp(56px, 16.5vh, 82px);
-        right: calc(clamp(12px, 3vw, 28px) + env(safe-area-inset-right));
-        bottom: calc(clamp(12px, 3.8vh, 30px) + env(safe-area-inset-bottom));
-        border-color: #ff6b35; background: rgba(70, 24, 10, 0.84); color: #ffe0cc;
+        right: calc(18px + env(safe-area-inset-right));
+        bottom: calc(18px + env(safe-area-inset-bottom));
+        border-color: #ff6b35; background: rgba(70, 24, 10, 0.86); color: #ffe0cc;
       }
       .kf-btn-kick {
-        width: clamp(50px, 14.8vh, 74px); height: clamp(50px, 14.8vh, 74px);
-        right: calc(clamp(80px, 13.5vw, 130px) + env(safe-area-inset-right));
-        bottom: calc(clamp(8px, 2.8vh, 22px) + env(safe-area-inset-bottom));
-        border-color: #00e5ff; background: rgba(8, 42, 52, 0.84); color: #ccf7ff;
+        right: calc(84px + env(safe-area-inset-right));
+        bottom: calc(14px + env(safe-area-inset-bottom));
+        border-color: #00e5ff; background: rgba(8, 42, 52, 0.86); color: #ccf7ff;
       }
       .kf-btn-clone {
-        width: clamp(44px, 12.5vh, 62px); height: clamp(44px, 12.5vh, 62px);
-        right: calc(clamp(140px, 23.5vw, 220px) + env(safe-area-inset-right));
-        bottom: calc(clamp(14px, 4.2vh, 34px) + env(safe-area-inset-bottom));
-        border-color: #9b5de5; background: rgba(34, 14, 58, 0.84); color: #e5d4ff;
+        right: calc(148px + env(safe-area-inset-right));
+        bottom: calc(20px + env(safe-area-inset-bottom));
+        border-color: #9b5de5; background: rgba(34, 14, 58, 0.86); color: #e5d4ff;
       }
       .kf-btn-tp {
-        width: clamp(46px, 13vh, 66px); height: clamp(46px, 13vh, 66px);
-        right: calc(clamp(12px, 3vw, 26px) + env(safe-area-inset-right));
-        bottom: calc(clamp(78px, 23vh, 128px) + env(safe-area-inset-bottom));
-        border-color: #ffd166; background: rgba(56, 42, 8, 0.84); color: #fff0b8;
+        right: calc(18px + env(safe-area-inset-right));
+        bottom: calc(84px + env(safe-area-inset-bottom));
+        border-color: #ffd166; background: rgba(56, 42, 8, 0.86); color: #fff0b8;
       }
       .kf-btn-elem {
-        width: clamp(44px, 12.5vh, 62px); height: clamp(44px, 12.5vh, 62px);
-        right: calc(clamp(74px, 12.8vw, 122px) + env(safe-area-inset-right));
-        bottom: calc(clamp(70px, 21vh, 116px) + env(safe-area-inset-bottom));
-        border-color: #4cc9f0; background: rgba(12, 32, 48, 0.84); color: #d0f0ff;
+        right: calc(82px + env(safe-area-inset-right));
+        bottom: calc(78px + env(safe-area-inset-bottom));
+        border-color: #4cc9f0; background: rgba(12, 32, 48, 0.86); color: #d0f0ff;
       }
       .kf-btn-great {
-        width: clamp(50px, 14.5vh, 74px); height: clamp(50px, 14.5vh, 74px);
-        right: calc(clamp(136px, 22.8vw, 214px) + env(safe-area-inset-right));
-        bottom: calc(clamp(74px, 22vh, 122px) + env(safe-area-inset-bottom));
+        right: calc(146px + env(safe-area-inset-right));
+        bottom: calc(84px + env(safe-area-inset-bottom));
         border-color: #ffe066;
         background: radial-gradient(circle, rgba(155, 93, 229, 0.78), rgba(40, 12, 66, 0.92));
         color: #fff; box-shadow: 0 0 18px rgba(199, 125, 255, 0.55);
@@ -300,16 +306,18 @@ export class TouchControls {
       }
 
       .kf-hud-util {
-        position: absolute; top: 4px; left: 50%; transform: translateX(-50%);
-        display: flex; gap: 8px; pointer-events: auto; z-index: 45;
+        position: fixed;
+        top: 56px;
+        right: max(14px, env(safe-area-inset-right));
+        display: flex; gap: 6px; pointer-events: auto; z-index: 45;
       }
       .kf-util-btn {
         font-family: 'Rajdhani', sans-serif; font-size: 10px; font-weight: 800;
-        letter-spacing: 1px; padding: 3px 9px; border-radius: 5px; cursor: pointer;
-        background: rgba(7, 12, 18, 0.78); color: #ffd166;
-        border: 1px solid rgba(255, 209, 102, 0.45);
+        letter-spacing: 1px; padding: 4px 10px; border-radius: 14px; cursor: pointer;
+        background: rgba(7, 12, 18, 0.82); color: #ffd166;
+        border: 1px solid rgba(255, 209, 102, 0.5);
       }
-      .kf-util-btn:hover { background: rgba(255, 209, 102, 0.2); }
+      .kf-util-btn:hover { background: rgba(255, 209, 102, 0.22); }
     `;
     document.head.appendChild(style);
   }
@@ -321,8 +329,7 @@ export class TouchControls {
       e.preventDefault();
       this.joyId = e.pointerId;
       try { z.setPointerCapture(e.pointerId); } catch (_) {}
-      const radius = Math.max(36, Math.min(54, window.innerHeight * 0.11));
-      this._joyRadius = radius;
+      this._joyRadius = Math.max(40, Math.min(54, window.innerWidth * 0.065));
       this.joyOrigin.x = e.clientX;
       this.joyOrigin.y = e.clientY;
       this.joyBase.style.left = `${e.clientX}px`;
@@ -343,7 +350,7 @@ export class TouchControls {
   }
 
   _updateJoy(e) {
-    const R = this._joyRadius || 46;
+    const R = this._joyRadius || 48;
     let dx = e.clientX - this.joyOrigin.x;
     let dy = e.clientY - this.joyOrigin.y;
     const len = Math.hypot(dx, dy);
@@ -354,8 +361,7 @@ export class TouchControls {
     this.joyKnob.style.transform = `translate(-50%, -50%) translate(${dx}px, ${dy}px)`;
     let nx = dx / R;
     let ny = -dy / R;
-    const mag = Math.hypot(nx, ny);
-    if (mag < 0.15) {
+    if (Math.hypot(nx, ny) < 0.15) {
       nx = 0;
       ny = 0;
     }
@@ -364,8 +370,8 @@ export class TouchControls {
 
   _resetJoy() {
     this.joyId = null;
-    this.joyBase.classList.add('kf-hidden');
-    this.joyKnob.style.transform = 'translate(-50%, -50%)';
+    this.joyBase?.classList.add('kf-hidden');
+    if (this.joyKnob) this.joyKnob.style.transform = 'translate(-50%, -50%)';
     inputManager.setTouchMove(0, 0);
   }
 
@@ -375,6 +381,9 @@ export class TouchControls {
       this.setVisible(show);
     };
     this._unsubs.push(bus.on(CONST.EVENTS.STATE_CHANGE, (d) => update(d.state)));
+    this._unsubs.push(bus.on('element:wheel_state', ({ open } = {}) => {
+      this.castOrb?.classList.toggle('kf-hidden', !!open);
+    }));
   }
 
   setVisible(v) {
@@ -382,9 +391,6 @@ export class TouchControls {
     this.root?.classList.toggle('kf-hidden', !this.visible);
     if (!this.visible) {
       this._resetJoy();
-      clearTimeout(this._elmHoldTimer);
-      this._elmPointerDown = false;
-      this._elmHeldOpen = false;
       for (const btn of this.buttons.values()) btn.classList.remove('kf-down');
       for (const [action] of this.buttons) inputManager.setVirtual(action, false);
     }
@@ -395,7 +401,6 @@ export class TouchControls {
   }
 
   dispose() {
-    clearTimeout(this._elmHoldTimer);
     for (const u of this._unsubs) u();
     this.root?.remove();
   }

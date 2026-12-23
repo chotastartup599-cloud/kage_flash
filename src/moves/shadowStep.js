@@ -1,5 +1,5 @@
-// KAGE FLASH — Shadow Step (Dash-Through i-frames), Air Dash & Kawarimi Log Escape
-// Double-tap DOWN / dedicated dodge dash through enemy with dark smoke afterimage.
+// src/moves/shadowStep.js
+// KAGE FLASH — Shadow Step & Air Dash (Locked 0.25s sprint_dash + Strict 2.5D Z=0)
 
 import * as THREE from 'three';
 import { CONST } from '../core/constants.js';
@@ -37,15 +37,8 @@ export default {
   performStep(ctx, d) {
     if (!ctx?.player || this._dashCd > 0 || !stateMachine.is(STATES.PLAYING, STATES.DOJO)) return;
     const player = ctx.player;
-    if (player.grounded === false) {
-      // If airborne, route to Air Dash
-      return this.performAirDash(ctx, d);
-    }
-
-    const formStats = ctx.getFormStats?.() || {};
-    if (!formStats.airDashUnlocked && !d?.allowBasic) {
-      // Basic form has Shadow Step available via i-frames anyway; Air Dash locked
-    }
+    if (player.knockedDown || player.state === 'ko') return;
+    if (player.grounded === false) return this.performAirDash(ctx, d);
 
     const facing = d?.facing || player.facing || 1;
     const target = d?.target || player.target;
@@ -57,45 +50,50 @@ export default {
 
     const distance = 5.2;
     const fromPos = player.position.clone();
+    player.rig?.dashGhost?.(0x00e5ff);
     player.position.x = THREE.MathUtils.clamp(
       player.position.x + dirX * distance,
       -CONST.ARENA.BOUNDARY_X + 0.8,
       CONST.ARENA.BOUNDARY_X - 0.8
     );
+    player.position.z = 0;
     player.iFrames = Math.max(player.iFrames || 0, COMBAT_BALANCE.COMBO_TIMING.I_FRAME_DEFAULT);
+    player.anim?.play?.('sprint_dash', { force: true, lock: true, duration: 0.25 });
     this._dashCd = 0.85;
 
-    // Smoke afterimage trail along path
     for (let i = 0; i < 4; i++) {
       const t = i / 3;
       const sx = THREE.MathUtils.lerp(fromPos.x, player.position.x, t);
-      this._spawnSmoke(sx, 0.6 + (i % 2) * 0.35, fromPos.z || 0, 0x0b0d12);
+      this._spawnSmoke(sx, 0.6 + (i % 2) * 0.35, 0, 0x0b0d12);
     }
 
     bus.emit('sfx:play', { id: 'shadow_step' });
-    bus.emit('camera:shake_request', { amount: 0.14 });
+    bus.emit('camera:shake_request', { amount: 0.14, dirX });
     bus.emit('shadow:step_done', { from: fromPos.clone(), to: player.position.clone(), dirX });
   },
 
   performAirDash(ctx, d) {
     if (!ctx?.player) return;
     const formStats = ctx.getFormStats?.() || {};
-    if (!formStats.airDashUnlocked) return;
-    if (!this._airDashAvailable) return;
+    if (!formStats.airDashUnlocked || !this._airDashAvailable) return;
 
     const player = ctx.player;
+    if (player.knockedDown || player.state === 'ko') return;
     const facing = d?.facing || player.facing || 1;
     this._airDashAvailable = false;
 
+    player.rig?.dashGhost?.(0x9b5de5);
     player.position.x = THREE.MathUtils.clamp(
       player.position.x + facing * 3.6,
       -CONST.ARENA.BOUNDARY_X + 0.8,
       CONST.ARENA.BOUNDARY_X - 0.8
     );
+    player.position.z = 0;
     player.velocity.y = Math.max(player.velocity.y, 2.2);
     player.iFrames = Math.max(player.iFrames || 0, 0.22);
+    player.anim?.play?.('sprint_dash', { force: true, lock: true, duration: 0.25 });
 
-    this._spawnSmoke(player.position.x, 1.1, player.position.z || 0, 0x1a1424);
+    this._spawnSmoke(player.position.x, 1.1, 0, 0x1a1424);
     bus.emit('sfx:play', { id: 'air_dash' });
     bus.emit('shadow:air_dash_done', { pos: player.position.clone() });
   },

@@ -1,6 +1,5 @@
-// KAGE FLASH — Clash / Beam Struggle (Anime Peak Moment)
-// Triggered via 'clash:trigger' when both sides launch finishers.
-// 1.5s Rapid Tap/Hold meter -> winner breaks through (1.5x) & gets +25% Awakening.
+// src/specialMoves/clashStruggle.js
+// KAGE FLASH — Anime Beam Clash Struggle (Cinema Bars + 0.30x Slow-Mo + Wind + Knockdown)
 
 import * as THREE from 'three';
 import { CONST } from '../core/constants.js';
@@ -8,6 +7,7 @@ import { COMBAT_BALANCE } from '../config/combatBalance.js';
 import { bus } from '../core/eventBus.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
 import { particleBursts } from '../fx/particleBursts.js';
+import { knockdown } from '../moves/meleeCombos.js';
 
 export default {
   id: 'clash_struggle',
@@ -34,7 +34,7 @@ export default {
     this._scene = ctx?.scene || null;
     if (!this._bound) {
       this._bound = true;
-      bus.on('loop:tick', ({ dt }) => this.update(dt));
+      bus.on('loop:tick', ({ rawDt, dt }) => this.update(rawDt ?? dt ?? 0.016));
       bus.on('clash:trigger', (d) => this.trigger(d));
       bus.on('clash:tap', () => this._onTap());
       bus.on('player:melee_input', () => { if (this._active) this._onTap(); });
@@ -58,7 +58,7 @@ export default {
     this._enemy = d.enemy || this._ctxRef?.player?.target || null;
 
     const center = d.pos
-      ? new THREE.Vector3(d.pos.x, d.pos.y ?? 1.4, d.pos.z ?? 0)
+      ? new THREE.Vector3(d.pos.x, d.pos.y ?? 1.4, 0)
       : new THREE.Vector3(CONST.ARENA.CLASH_CENTER_X, 1.4, 0);
     this._center.copy(center);
 
@@ -69,6 +69,9 @@ export default {
 
     this._spawnVisuals(d.playerColor || 0x00e5ff, d.enemyColor || 0xff3b5c);
 
+    bus.emit('cinema:bars', { show: true });
+    bus.emit('time:slowmo_request', { scale: 0.30, duration: this._duration });
+    bus.emit('fx:wind', { power: 0.85, dir: 1 });
     bus.emit(CONST.EVENTS.CLASH_START, { pos: center.clone() });
     bus.emit('camera:finisher', { duration: this._duration, tiltDeg: 8, focusPos: center.clone() });
     bus.emit('banner:show', { title: 'CLASH!', sub: 'RAPID TAP TO WIN', ms: 1400 });
@@ -101,7 +104,6 @@ export default {
     enemyOrb.position.set(0.5, 0, 0);
     group.add(playerOrb, enemyOrb);
 
-    // Expanding rings
     const rings = [];
     for (let i = 0; i < 3; i++) {
       const rGeo = new THREE.TorusGeometry(0.8 + i * 0.35, 0.07, 6, 26);
@@ -119,7 +121,6 @@ export default {
       rings.push({ mesh: ring, mat: rMat, offset: i });
     }
 
-    // Center beam column
     const beamGeo = new THREE.CylinderGeometry(0.12, 0.3, 6, 10, 1, true);
     const beamMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
@@ -143,14 +144,16 @@ export default {
     this._lastTapTime = now;
     this._taps++;
     bus.emit('sfx:play', { id: 'clash_tap' });
+    bus.emit('fx:wind', { power: 0.2, dir: 1 });
     if (this._visuals) {
-      this._visuals.playerOrb.position.x += 0.08;
-      this._visuals.enemyOrb.position.x -= 0.08;
+      this._visuals.playerOrb.position.x = Math.min(0.2, this._visuals.playerOrb.position.x + 0.06);
+      this._visuals.enemyOrb.position.x = Math.max(-0.2, this._visuals.enemyOrb.position.x - 0.06);
     }
   },
 
-  update(dt) {
+  update(rawDt) {
     if (!this._active) return;
+    const dt = Math.min(rawDt || 0.016, 0.05);
     this._timeLeft -= dt;
 
     if (this._visuals) {
@@ -177,6 +180,8 @@ export default {
 
     const center = this._center.clone();
     this._destroyVisuals();
+    bus.emit('cinema:bars', { show: false });
+    bus.emit('hitstop:request', { clear: true });
 
     bus.emit(CONST.EVENTS.CLASH_END, {
       winner,
@@ -198,8 +203,10 @@ export default {
       });
     }
 
-    bus.emit('camera:shake_request', { amount: 0.85 });
-    bus.emit('hitstop:request', { duration: 0.22, scale: 0.1 });
+    bus.emit('arena:crater', { position: center.clone().setY(0.02), radius: 2.5, color: winner === 'player' ? 0x00e5ff : 0xff3b5c });
+    bus.emit('fx:wind', { power: 1.0, dir: winner === 'player' ? 1 : -1 });
+    bus.emit('camera:shake_request', { amount: 0.80 });
+    bus.emit('hitstop:request', { duration: 0.18, scale: 0.10 });
     bus.emit('silhouette:pulse', { seconds: 3.0 });
     bus.emit('sfx:play', { id: winner === 'player' ? 'clash_win' : 'clash_lose' });
 
@@ -216,7 +223,7 @@ export default {
           element: 'tejas',
           knockback: { x: 6.5, z: 0 }
         });
-        this._enemy.hitStun = Math.max(this._enemy.hitStun || 0, 1.0);
+        if (this._enemy.alive !== false && this._enemy.hp > 0) knockdown(this._enemy, 1);
       }
     } else {
       bus.emit('banner:show', { title: 'CLASH LOST', sub: 'ENEMY BREAKS THROUGH', ms: 1400 });
@@ -228,6 +235,9 @@ export default {
       });
     }
 
+    if (this._ctxRef?.player) {
+      this._ctxRef.player.attackLock = 0;
+    }
     if (this._wasPlaying) {
       stateMachine.set(STATES.PLAYING, {}, true);
     }

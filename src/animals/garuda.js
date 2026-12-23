@@ -1,217 +1,253 @@
-// KAGE FLASH — GARUDA (Electric Eagle Air-Lift + Ground Slam)
-// Lifts target 3.5m with electric claws, slams down with shockwave + crater cracks.
+// src/animals/garuda.js
+// KAGE FLASH — GARUDA: SKY DEVOURER (2.6s Slow-Mo Half-Screen Electric Eagle Ultimate)
+// 0.0-0.9s: magic_area summoning pose + dark domain + electric chakra ring + cinema bars.
+// 0.9-1.8s: Gigantic electric eagle with wide spread wings & falling feathers manifests in sky.
+// 1.8-2.6s: Lifts target 3.2m & slams into glowing electric ground crater + fx:wind + knockdown!
 
 import * as THREE from 'three';
+import { gsap } from 'gsap';
 import { bus } from '../core/eventBus.js';
+import { stateMachine, STATES } from '../core/stateMachine.js';
 import { particleBursts } from '../fx/particleBursts.js';
+import { lightningBolts } from '../fx/lightningBolts.js';
+import { knockdown } from '../moves/meleeCombos.js';
 
 const GARUDA_ENERGY = 20;
-const GARUDA_DAMAGE = 70;
-const GARUDA_LIFT = 3.5;
-const GARUDA_SLAM_RADIUS = 3.0;
+const GARUDA_DAMAGE = 95;
+const GARUDA_LIFT = 3.2;
 
 export default {
   id: 'garuda',
   kind: 'animals',
   order: 3,
   name: 'Garuda',
-  title: 'Electric Eagle Dive',
+  title: 'Sky Devourer',
   energyCost: GARUDA_ENERGY,
   damage: GARUDA_DAMAGE,
-  cooldown: 5.0,
+  cooldown: 5.5,
 
   _scene: null,
-  _dives: [],
+  _activeTl: null,
+  _objs: [],
   _bound: false,
   _cd: 0,
 
   init(ctx) {
     this._scene = ctx?.scene || null;
+    if (this._scene) lightningBolts.init(this._scene);
     if (!this._bound) {
       this._bound = true;
-      bus.on('loop:tick', ({ dt }) => this.update(dt));
+      bus.on('loop:tick', ({ dt }) => {
+        if (this._cd > 0) this._cd = Math.max(0, this._cd - dt);
+      });
     }
     bus.on('animal:summon', (d) => {
       if (d?.id === 'garuda') this.execute(d.ctx || ctx);
     });
   },
 
-  execute(ctx) {
-    if (this._cd > 0) return false;
-    const target = ctx?.target || ctx?.getTarget?.();
-    if (!target || target.alive === false) return false;
-    if (!this._scene) this._scene = ctx?.scene || null;
+  _clearObjs() {
+    for (const o of this._objs) {
+      this._scene?.remove(o);
+      o.traverse?.((c) => {
+        if (c.isMesh) {
+          c.geometry?.dispose?.();
+          c.material?.dispose?.();
+        }
+      });
+    }
+    this._objs.length = 0;
+  },
 
-    this._cd = this.cooldown;
-    const pos = new THREE.Vector3(target.position.x, 0, target.position.z || 0);
-
-    // Electric Eagle silhouette / wings
-    const group = new THREE.Group();
-    group.position.set(pos.x, 4.2, pos.z);
-
+  _buildGiantEagle() {
+    const g = new THREE.Group();
     const wingMat = new THREE.MeshBasicMaterial({
       color: 0x00f5d4,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.78,
       blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide
+      side: THREE.DoubleSide,
+      depthWrite: false
     });
-    const coreMat = new THREE.MeshBasicMaterial({ color: 0xffe066 });
-
-    const body = new THREE.Mesh(new THREE.ConeGeometry(0.42, 1.35, 6), coreMat);
-    body.rotation.x = Math.PI;
-    group.add(body);
-
-    for (const side of [-1, 1]) {
-      const wingGeo = new THREE.PlaneGeometry(2.0, 0.9);
-      const wing = new THREE.Mesh(wingGeo, wingMat);
-      wing.position.set(side * 1.05, 0.15, -0.1);
-      wing.rotation.z = side * 0.55;
-      wing.rotation.y = side * 0.25;
-      group.add(wing);
-    }
-
-    const ringGeo = new THREE.TorusGeometry(0.65, 0.06, 6, 22);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0x00f5d4,
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xffe066,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
       blending: THREE.AdditiveBlending,
       depthWrite: false
     });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.rotation.x = Math.PI / 2;
-    ring.position.y = -0.6;
-    group.add(ring);
 
-    this._scene.add(group);
-    this._dives.push({
-      group,
-      wings: group.children.slice(1, 3),
-      ring,
-      ringMat,
-      pos,
-      target,
-      ctxRef: ctx,
-      age: 0,
-      life: 1.05,
-      lifted: false,
-      slammed: false
-    });
+    // Body + sharp golden beak
+    const body = new THREE.Mesh(new THREE.ConeGeometry(0.65, 2.2, 6), coreMat);
+    body.rotation.x = Math.PI;
+    g.add(body);
 
-    bus.emit('sfx:play', { id: 'garuda_screech' });
-    bus.emit('camera:shake_request', { amount: 0.3 });
-    bus.emit('banner:show', { title: 'GARUDA — EAGLE DIVE', sub: 'AIR LIFT + SLAM', ms: 1000 });
-    return true;
-  },
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.46, 12, 10), coreMat);
+    head.position.set(0, 1.05, 0.25);
+    g.add(head);
 
-  update(dt) {
-    if (this._cd > 0) this._cd = Math.max(0, this._cd - dt);
+    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.65, 4), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    beak.position.set(0, 1.0, 0.72);
+    beak.rotation.x = Math.PI / 2;
+    g.add(beak);
 
-    for (let i = this._dives.length - 1; i >= 0; i--) {
-      const d = this._dives[i];
-      d.age += dt;
-      const k = d.age / d.life;
+    // Massive half-screen swept wings (span ~7.6m)
+    const wings = [];
+    for (const side of [-1, 1]) {
+      const wPivot = new THREE.Group();
+      wPivot.position.set(side * 0.45, 0.35, -0.15);
 
-      if (k >= 1) {
-        this._scene?.remove(d.group);
-        d.ringMat.dispose();
-        this._dives.splice(i, 1);
-        continue;
+      const mainWing = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 1.55), wingMat);
+      mainWing.position.set(side * 1.75, 0.25, 0);
+      mainWing.rotation.z = side * 0.24;
+      wPivot.add(mainWing);
+
+      for (let f = 0; f < 4; f++) {
+        const feather = new THREE.Mesh(new THREE.ConeGeometry(0.18, 1.45, 3), coreMat);
+        feather.position.set(side * (1.2 + f * 0.68), -0.45, 0.05);
+        feather.rotation.z = Math.PI + side * (0.25 + f * 0.14);
+        wPivot.add(feather);
       }
 
-      // Phase 1: Eagle dives down & grabs target (0 -> 0.35)
-      if (k < 0.35) {
-        const dk = k / 0.35;
-        d.group.position.y = THREE.MathUtils.lerp(4.2, 1.4, dk);
-        d.group.rotation.y += dt * 4;
-        if (d.target && d.target.position) {
-          d.group.position.x = THREE.MathUtils.lerp(d.group.position.x, d.target.position.x, 0.2);
-          d.group.position.z = THREE.MathUtils.lerp(d.group.position.z, d.target.position.z || 0, 0.2);
-        }
-        // Wing flap
-        d.wings[0].rotation.z = -0.55 - Math.sin(d.age * 22) * 0.35;
-        d.wings[1].rotation.z = 0.55 + Math.sin(d.age * 22) * 0.35;
-      } else if (k < 0.72) {
-        // Phase 2: Lift target up into sky
-        const lk = (k - 0.35) / 0.37;
-        const liftY = THREE.MathUtils.lerp(0, GARUDA_LIFT, Math.min(1, lk * 1.5));
-        d.group.position.y = 1.4 + liftY;
-        if (d.target) {
-          d.target._garudaLifted = liftY;
-          d.target.position.y = liftY;
-          if (!d.lifted) {
-            d.lifted = true;
-            d.target.hitStun = Math.max(d.target.hitStun || 0, 1.1);
-            d.target._freezeTimer = Math.max(d.target._freezeTimer || 0, 0.9);
-            bus.emit('enemy:damage', {
-              enemy: d.target,
-              amount: GARUDA_DAMAGE * 0.45 * (d.ctxRef?.getFormStats?.()?.damageMul || 1),
-              heavy: true,
-              element: 'tejas',
-              knockback: { x: 0, z: 0 }
-            });
-          }
-        }
-      } else {
-        // Phase 3: Slam down with electric crash
-        const sk = (k - 0.72) / 0.28;
-        d.group.position.y = THREE.MathUtils.lerp(1.4 + GARUDA_LIFT, 0.4, sk);
-        if (d.target) {
-          d.target.position.y = THREE.MathUtils.lerp(GARUDA_LIFT, 0, sk);
-        }
-
-        if (!d.slammed) {
-          d.slammed = true;
-          const enemies = d.ctxRef?.enemies || [d.target];
-          for (const e of enemies) {
-            if (!e || e.alive === false) continue;
-            const dist = Math.hypot(e.position.x - d.pos.x, (e.position.z || 0) - d.pos.z);
-            if (dist <= GARUDA_SLAM_RADIUS + 0.6) {
-              bus.emit('enemy:damage', {
-                enemy: e,
-                amount: GARUDA_DAMAGE * 0.65 * (d.ctxRef?.getFormStats?.()?.damageMul || 1),
-                heavy: true,
-                crit: e === d.target,
-                element: 'tejas',
-                knockback: { x: 0, z: 0 }
-              });
-              e.hitStun = Math.max(e.hitStun || 0, 0.85);
-            }
-          }
-          bus.emit('great:step', { pos: d.pos.clone(), elementColor: 0x00f5d4 });
-          bus.emit('camera:shake_request', { amount: 0.65 });
-          bus.emit('hitstop:request', { duration: 0.16, scale: 0.1 });
-          bus.emit('sfx:play', { id: 'garuda_slam' });
-
-          if (particleBursts.scene) {
-            particleBursts.spawn({
-              position: d.pos.clone().setY(0.5),
-              color: 0x00f5d4,
-              color2: 0xffe066,
-              count: 24,
-              speed: 8,
-              spread: 1.3,
-              gravity: -6,
-              life: 0.55
-            });
-          }
-        }
-      }
-
-      if (d.ring) {
-        d.ring.scale.setScalar(1 + Math.sin(d.age * 14) * 0.18);
-        d.ringMat.opacity = 0.65 + Math.sin(d.age * 20) * 0.25;
-      }
+      g.add(wPivot);
+      wings.push(wPivot);
     }
+
+    return { group: g, wings };
   },
+
+  execute(ctx) {
+    if (this._cd > 0) return false;
+    const player = ctx?.player;
+    const target = ctx?.target || ctx?.getTarget?.();
+    if (!this._scene) this._scene = ctx?.scene || null;
+    if (!this._scene || !player) return false;
+
+    this._cd = this.cooldown;
+    this._activeTl?.kill();
+    this._clearObjs();
+
+    const casterPos = player.position.clone();
+    const targetPos = target?.position ? target.position.clone() : casterPos.clone().add(new THREE.Vector3((player.facing || 1) * 3.5, 0, 0));
+
+    const { group: eagle, wings } = this._buildGiantEagle();
+    eagle.position.set(casterPos.x, 4.8, -0.6);
+    eagle.scale.setScalar(0.2);
+    this._scene.add(eagle);
+    this._objs.push(eagle);
+
+    const tl = gsap.timeline({
+      onComplete: () => {
+        if (target && target.position) target.position.y = 0;
+        bus.emit('cinema:bars', { show: false });
+        this._clearObjs();
+        this._activeTl = null;
+      }
+    });
+    this._activeTl = tl;
+
+    // Stage 1 (0.0 - 0.9s): Summoning pose + dark domain + electric ground seal
+    tl.call(() => {
+      player.anim?.play?.('magic_area', { force: true, lock: true, timeScale: 2.2 });
+      bus.emit('time:slowmo_request', { scale: 0.35, duration: 1.5 });
+      bus.emit('silhouette:pulse', { seconds: 2.8 });
+      bus.emit('cinema:bars', { show: true });
+      bus.emit('camera:summon', { duration: 2.4, focusPos: casterPos.clone().setY(1.8) });
+      bus.emit('banner:show', { title: 'GARUDA — SKY DEVOURER', sub: 'DIVINE THUNDER EAGLE', ms: 1650 });
+      bus.emit('sfx:play', { id: 'garuda_screech' });
+      bus.emit('arena:crater', { position: casterPos.clone().setY(0.02), radius: 2.0, color: 0x00f5d4 });
+    }, null, 0.00);
+
+    // Stage 2 (0.9 - 1.8s): Giant electric eagle manifests behind/above & spreads wings
+    tl.to(eagle.scale, { x: 1.15, y: 1.15, z: 1.15, duration: 0.55, ease: 'back.out(1.2)' }, 0.70);
+    tl.to(eagle.position, { y: 3.1, duration: 0.55, ease: 'power2.out' }, 0.70);
+    tl.call(() => {
+      lightningBolts.strike({ position: new THREE.Vector3(targetPos.x, 0, 0), color: 0x00f5d4, skyHeight: 11, duration: 0.4 });
+      if (wings[0]) gsap.to(wings[0].rotation, { z: -0.38, duration: 0.35, yoyo: true, repeat: 2 });
+      if (wings[1]) gsap.to(wings[1].rotation, { z: 0.38, duration: 0.35, yoyo: true, repeat: 2 });
+      bus.emit('fx:wind', { power: 0.75, dir: player.facing || 1 });
+      if (particleBursts.scene) {
+        particleBursts.spawn({
+          position: eagle.position.clone(),
+          color: 0x00f5d4,
+          color2: 0xffe066,
+          count: 26,
+          speed: 6.5,
+          spread: 1.8,
+          gravity: -4,
+          life: 0.85
+        });
+      }
+    }, null, 0.95);
+
+    // Stage 3 (1.8 - 2.6s): Grab, lift target, and electric crater slam!
+    tl.to(eagle.position, { x: targetPos.x, y: 1.5, z: 0, duration: 0.32, ease: 'power2.in' }, 1.48);
+    tl.call(() => {
+      if (target && target.alive !== false) {
+        target.hitStun = Math.max(target.hitStun || 0, 1.4);
+        gsap.to(target.position, { y: GARUDA_LIFT, duration: 0.25, ease: 'power2.out' });
+      }
+      gsap.to(eagle.position, { y: 1.5 + GARUDA_LIFT, duration: 0.25, ease: 'power2.out' });
+    }, null, 1.80);
+
+    tl.call(() => {
+      if (target && target.alive !== false) {
+        gsap.to(target.position, { y: 0, duration: 0.14, ease: 'power4.in' });
+      }
+      gsap.to(eagle.position, { y: 0.65, duration: 0.14, ease: 'power4.in' });
+    }, null, 2.08);
+
+    tl.call(() => {
+      const impactPos = new THREE.Vector3(targetPos.x, 0.1, 0);
+      lightningBolts.strike({ position: impactPos, color: 0xffe066, skyHeight: 12, duration: 0.38 });
+      bus.emit('arena:crater', { position: impactPos, radius: 2.6, color: 0x00f5d4 });
+      bus.emit('fx:wind', { power: 0.95, dir: player.facing || 1 });
+      bus.emit('camera:shake_request', { amount: 0.72, dirY: -1 });
+      bus.emit('sfx:play', { id: 'garuda_slam' });
+
+      if (stateMachine.is(STATES.DOJO) && Math.abs(targetPos.x - 2.4) <= 3.6) {
+        bus.emit('dojo:bag_hit', { force: 8.0, direction: player.position.x <= 2.4 ? 1 : -1 });
+      }
+
+      const enemies = ctx?.enemies || (target ? [target] : []);
+      const dmg = GARUDA_DAMAGE * (ctx?.getFormStats?.()?.damageMul || 1);
+      for (const e of enemies) {
+        if (!e || e.alive === false) continue;
+        if (Math.abs(e.position.x - targetPos.x) <= 3.8) {
+          bus.emit('enemy:damage', {
+            enemy: e,
+            attacker: player,
+            amount: dmg,
+            heavy: true,
+            crit: e === target,
+            element: 'tejas',
+            knockback: { x: 0, z: 0 }
+          });
+          if (e.alive !== false && e.hp > 0) knockdown(e, player.facing || 1);
+        }
+      }
+
+      if (particleBursts.scene) {
+        particleBursts.spawn({
+          position: impactPos.clone().setY(0.6),
+          color: 0x00f5d4,
+          color2: 0xffe066,
+          count: 34,
+          speed: 9.0,
+          spread: 1.6,
+          gravity: -6,
+          life: 0.75
+        });
+      }
+      gsap.to(eagle.scale, { x: 1.8, y: 1.8, z: 1.8, duration: 0.35, ease: 'power2.out' });
+    }, null, 2.24);
+  },
+
+  update() {},
 
   dispose() {
-    for (const d of this._dives) {
-      this._scene?.remove(d.group);
-      d.ringMat.dispose();
-    }
-    this._dives.length = 0;
+    this._activeTl?.kill();
+    this._activeTl = null;
+    this._clearObjs();
   }
 };

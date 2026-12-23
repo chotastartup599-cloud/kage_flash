@@ -1,9 +1,6 @@
-// KAGE FLASH — Weighty 28-Clip Directional Martial-Arts Combos + Rapid-Hit Dizzy Stagger
-// Pacing: punch/sword_combo/uppercut = 1.20x (impact 0.22s), kicks = 1.25x (impact 0.24s).
-// Directional accuracy: ONLY Forward + ATK, Forward + KICK, and Flying Kick lunge forward;
-// Back + KICK (spin_kick) and Neutral combos stay planted in strike range.
-// Neutral + KICK 3rd hit triggers tornado_kick; 4+ rapid hits trigger hit_combo dizzy stagger;
-// knockdown() resets target.aiState = 'recover' & target.aiTimer = 0.25 and plays get_up on stand.
+// KAGE FLASH — Surgical Melee Combos (Final Patch A)
+// Fixes: prevents re-hitting knockedDown target inside _executeImpact() and kills prior target._kdTl
+// before starting a new knockdown timeline so get_up timers never overlap.
 
 import * as THREE from 'three';
 import { gsap } from 'gsap';
@@ -12,8 +9,7 @@ import { COMBAT_BALANCE } from '../config/combatBalance.js';
 import { bus } from '../core/eventBus.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
 import { inputManager } from '../input/inputManager.js';
-import { getEquippedWeapon } from '../characters/fighterRig.js';
-import bladeCombos from './bladeCombos.js';
+import { getEquippedWeapon, CLIP_SPEEDS } from '../characters/fighterRig.js';
 
 export const HIT_Y = {
   head: 1.65,
@@ -21,24 +17,36 @@ export const HIT_Y = {
   ankle: 0.25
 };
 
+const TIMING_TABLE = {
+  punch:       { speed: 1.80, hits: [0.20] },
+  punch_cross: { speed: 1.70, hits: [0.27] },
+  uppercut:    { speed: 1.60, hits: [0.40] },
+  kick_low:    { speed: 2.00, hits: [0.38] },
+  slash:       { speed: 2.00, hits: [0.47] },
+  kick_high:   { speed: 2.00, hits: [0.45] },
+  flying_kick: { speed: 1.60, hits: [0.40], lunge: true }
+};
+
 const MOVE_MATRIX = {
   ATK: {
-    neutral: '3-Hit Slash',
-    forward: 'Lunging Thrust',
-    up_forward: 'Air Cleave',
-    up: 'Air Cleave',
-    down: 'Rising Uppercut',
-    down_back: 'Rising Uppercut',
-    back: '3-Hit Slash'
+    neutral: 'Jab -> Cross -> Slash',
+    forward: 'Lunging Slash',
+    up_forward: 'Rising Uppercut',
+    up: 'Rising Uppercut',
+    up_back: 'Rising Uppercut',
+    down: 'Jab',
+    down_back: 'Jab',
+    back: 'Jab -> Cross -> Slash'
   },
   KICK: {
-    neutral: '3-Hit Tornado Kick',
-    forward: 'High Face Kick',
-    up_forward: 'Flying Jump Kick',
-    up: 'Flying Jump Kick',
-    down: 'Low Ankle Sweep',
-    down_back: '360 Spinning Hook Kick',
-    back: '360 Spinning Hook Kick'
+    neutral: 'High -> Low -> High Kick',
+    forward: 'High Kick',
+    up_forward: 'Flying Kick',
+    up: 'Flying Kick',
+    up_back: 'Flying Kick',
+    down: 'Low Sweep',
+    down_back: 'In-Place High Kick',
+    back: 'In-Place High Kick'
   }
 };
 
@@ -110,16 +118,19 @@ export function knockdown(target, direction = 1) {
   const root = target?.root || target;
   if (!root || !root.position) return null;
 
-  gsap.killTweensOf(root.position);
-  gsap.killTweensOf(root.rotation);
+  // Kill any prior knockdown timeline so get_up timers never overlap!
+  if (target?._kdTl) {
+    target._kdTl.kill();
+    target._kdTl = null;
+  }
 
-  const model = target?.rig?.modelGroup || null;
-  if (model) gsap.killTweensOf(model.rotation);
+  gsap.killTweensOf(root.position);
   if (target) {
     target.knockedDown = true;
-    target.hitStun = Math.max(target.hitStun || 0, 0.95);
+    target.hitStun = Math.max(target.hitStun || 0, 1.6);
     target.aiState = 'recover';
     target.aiTimer = 0.25;
+    target.anim?.play?.('ko_fall', { force: true, lock: true, timeScale: 3.5 });
   }
 
   const boundX = (CONST.ARENA?.BOUNDARY_X ?? 9.0) - 0.6;
@@ -128,6 +139,7 @@ export function knockdown(target, direction = 1) {
   const tl = gsap.timeline({
     onComplete: () => {
       if (target) {
+        target._kdTl = null;
         target.knockedDown = false;
         target.aiState = 'recover';
         target.aiTimer = Math.max(target.aiTimer || 0, 0.25);
@@ -135,28 +147,19 @@ export function knockdown(target, direction = 1) {
     }
   });
 
-  // 2.5D X-axis back-fall with bounce and smooth recovery
-  tl.to(root.position, { x: endX, y: 0.72, duration: 0.18, ease: 'power3.out' }, 0);
-  tl.to(root.position, { y: 0.30, duration: 0.12, ease: 'power2.in' }, 0.18);
-  tl.to(root.position, { y: 0.38, duration: 0.05 }, 0.30);
-  tl.to(root.position, { y: 0.30, duration: 0.05 }, 0.35);
+  if (target) target._kdTl = tl;
 
-  if (model) {
-    tl.to(model.rotation, { x: -Math.PI * 0.42, duration: 0.12 }, 0.18);
-    tl.call(() => {
-      if (target && target.alive !== false && target.hp > 0 && !target.rig?._cinematicLock) {
-        target.aiState = 'recover';
-        target.aiTimer = Math.max(target.aiTimer || 0, 0.25);
-        target.rig?.playFBXClip?.('get_up', { timeScale: 1.35, fade: 0.08, lock: true });
-      }
-    }, null, 0.54);
-    tl.to(model.rotation, { x: 0, duration: 0.20, ease: 'back.out(1.4)' }, 0.70);
-  } else {
-    tl.to(root.rotation, { z: direction * Math.PI * 0.5, duration: 0.12 }, 0.18);
-    tl.to(root.rotation, { z: 0, duration: 0.20, ease: 'back.out(1.4)' }, 0.70);
-  }
+  tl.to(root.position, { x: endX, y: 0.55, duration: 0.18, ease: 'power3.out' }, 0);
+  tl.to(root.position, { y: 0, duration: 0.16, ease: 'power2.in' }, 0.18);
+  tl.call(() => {
+    if (target && target.alive !== false && target.hp > 0 && !target.rig?._cinematicLock && target.state !== 'ko') {
+      target.aiState = 'recover';
+      target.aiTimer = Math.max(target.aiTimer || 0, 0.25);
+      target.anim?.play?.('get_up', { force: true, lock: true, timeScale: CLIP_SPEEDS.get_up || 3.4, fade: 0.08 });
+    }
+  }, null, 0.54);
+  tl.to(root.position, { y: 0, duration: 0.05 }, 1.50);
 
-  tl.to(root.position, { y: 0, duration: 0.14, ease: 'power2.out' }, 0.72);
   return tl;
 }
 
@@ -173,11 +176,12 @@ export default {
   _parryWindow: 0,
   _blocking: false,
   _lunge: null,
-  _pendingStrike: null,
+  _activeAttack: null,
   _playerRef: null,
   _combatFX: null,
   _lastPlayerAtkTime: -99,
   _lastEnemyAtkTime: -99,
+  _simTime: 0,
   _comboHitsByTarget: new Map(),
 
   init(ctx) {
@@ -192,7 +196,7 @@ export default {
       if (blocking) this._parryWindow = COMBAT_BALANCE.COMBO_TIMING.PARRY_WINDOW;
     });
     bus.on('enemy:attack_start', () => {
-      this._lastEnemyAtkTime = performance.now() / 1000;
+      this._lastEnemyAtkTime = this._simTime;
     });
     bus.on('enemy:attack_incoming', (d) => this._tryParry(ctx, d));
 
@@ -217,7 +221,7 @@ export default {
 
   cancelPending() {
     this._lunge = null;
-    this._pendingStrike = null;
+    this._activeAttack = null;
     if (this._playerRef) this._playerRef.externalAnim = false;
   },
 
@@ -244,7 +248,7 @@ export default {
     const dx = target.position.x - player.position.x;
     const dist = Math.abs(dx);
     if (dist > 3.4) {
-      const dest = THREE.MathUtils.clamp(player.position.x + facing * 0.70, -boundX, boundX);
+      const dest = THREE.MathUtils.clamp(player.position.x + facing * 0.75, -boundX, boundX);
       return dest - player.position.x;
     }
     const dir = Math.sign(dx) || facing;
@@ -256,7 +260,7 @@ export default {
 
   handleInput(ctx, d) {
     if (!ctx?.player || !stateMachine.is(STATES.PLAYING, STATES.DOJO)) return;
-    if (ctx.player.rig?._cinematicLock) return;
+    if (ctx.player.rig?._cinematicLock || ctx.player.knockedDown) return;
     if (ctx.scene && !this._combatFX) this._combatFX = createCombatFX(ctx.scene);
 
     const player = ctx.player;
@@ -273,22 +277,27 @@ export default {
     if (isAtkButton) {
       if (airborne) {
         move = {
-          id: 'air_cleave', anim: 'dive_slam', timeScale: 1.30, impactDelay: 0.22,
+          id: 'air_cleave', anim: 'slash', timeScale: TIMING_TABLE.slash.speed, hits: TIMING_TABLE.slash.hits,
           lungeMax: 1.15, dmg: 44, range: 2.85, knockbackDist: 1.7,
-          isFinisher: true, heavy: true, hitY: HIT_Y.chest, hitReact: 'punch_hit', tilt: -0.65
+          isFinisher: true, isKnockdown: true, heavy: true, hitY: HIT_Y.chest, hitReact: 'punch_hit', tilt: -0.65
+        };
+      } else if (sector === 'up' || sector === 'up_forward' || sector === 'up_back') {
+        move = {
+          id: 'rising_uppercut', anim: 'uppercut', timeScale: TIMING_TABLE.uppercut.speed, hits: TIMING_TABLE.uppercut.hits,
+          lungeMax: 0, dmg: 44, range: 2.65, launch: 2.5, knockbackDist: 1.2,
+          isFinisher: true, isKnockdown: true, heavy: true, hitY: HIT_Y.head, hitReact: 'punch_hit', tilt: 1.15
         };
       } else if (sector === 'forward') {
-        player.rig?.playFBXClip?.('sprint_dash', { timeScale: 1.75, fade: 0.05, lock: false });
         move = {
-          id: 'lunging_thrust', anim: 'sword_combo', timeScale: 1.20, impactDelay: 0.22,
-          lungeMax: 1.70, dmg: 38, range: 2.90, knockbackDist: 1.5,
+          id: 'lunging_slash', anim: 'slash', timeScale: TIMING_TABLE.slash.speed, hits: TIMING_TABLE.slash.hits,
+          lungeMax: 1.65, dmg: 40, range: 2.75, knockbackDist: 1.5,
           heavy: true, hitY: HIT_Y.chest, hitReact: 'punch_hit', tilt: 0.15
         };
-      } else if (sector === 'down' || sector === 'down_back') {
+      } else if (sector === 'down' || sector === 'down_back' || sector === 'down_forward') {
         move = {
-          id: 'rising_uppercut', anim: 'uppercut', timeScale: 1.20, impactDelay: 0.22,
-          lungeMax: 0, dmg: 44, range: 2.65, launch: 2.5, knockbackDist: 1.2,
-          isFinisher: true, heavy: true, hitY: HIT_Y.head, hitReact: 'punch_hit', tilt: 1.15
+          id: 'low_jab', anim: 'punch', timeScale: TIMING_TABLE.punch.speed, hits: TIMING_TABLE.punch.hits,
+          lungeMax: 0, dmg: 26, range: 2.65, knockbackDist: 0.6,
+          heavy: false, hitY: HIT_Y.chest, hitReact: 'punch_hit', tilt: 0.25
         };
       } else {
         const stepIdx = this._step % 3;
@@ -296,47 +305,47 @@ export default {
         this._resetTimer = COMBAT_BALANCE.COMBO_TIMING.COMBO_RESET_TIME;
         if (stepIdx === 0) {
           move = {
-            id: 'punch1', anim: 'punch', timeScale: 1.20, impactDelay: 0.22,
+            id: 'punch1', anim: 'punch', timeScale: TIMING_TABLE.punch.speed, hits: TIMING_TABLE.punch.hits,
             lungeMax: 0, dmg: 26, range: 2.65, knockbackDist: 0.6,
             heavy: false, hitY: HIT_Y.head, hitReact: 'punch_hit', tilt: 0.35
           };
         } else if (stepIdx === 1) {
           move = {
-            id: 'punch2', anim: 'punch', timeScale: 1.20, impactDelay: 0.22,
-            lungeMax: 0, dmg: 30, range: 2.70, knockbackDist: 0.75,
+            id: 'punch2', anim: 'punch_cross', timeScale: TIMING_TABLE.punch_cross.speed, hits: TIMING_TABLE.punch_cross.hits,
+            lungeMax: 0, dmg: 32, range: 2.70, knockbackDist: 0.8,
             heavy: false, hitY: HIT_Y.chest, hitReact: 'punch_hit', tilt: -0.45
           };
         } else {
-          this.cancelPending();
-          if (target) this._registerRapidComboHit(target);
-          bladeCombos.performSlash(ctx, { target, facing, comboFinisher: true });
-          return;
+          move = {
+            id: 'slash_finisher', anim: 'slash', timeScale: TIMING_TABLE.slash.speed, hits: TIMING_TABLE.slash.hits,
+            lungeMax: 0, dmg: 46, range: 2.85, knockbackDist: 1.65,
+            isFinisher: true, isKnockdown: true, heavy: true, hitY: HIT_Y.chest, hitReact: 'hit_heavy', tilt: -0.32
+          };
         }
       }
     } else {
-      if (airborne || sector === 'up' || sector === 'up_forward') {
+      if (airborne || sector === 'up' || sector === 'up_forward' || sector === 'up_back') {
         move = {
-          id: 'flying_kick', anim: 'flying_kick', timeScale: 1.25, impactDelay: 0.24,
+          id: 'flying_kick', anim: 'flying_kick', timeScale: TIMING_TABLE.flying_kick.speed, hits: TIMING_TABLE.flying_kick.hits,
           lungeMax: 1.45, dmg: 44, range: 2.95, knockbackDist: 1.8,
           isKnockdown: true, isHeavyKick: true, heavy: true, hitY: HIT_Y.head, hitReact: 'kick_hit', tilt: -0.35
         };
       } else if (sector === 'back' || sector === 'down_back') {
-        // Back + KICK -> 360 spinning hook kick IN PLACE without sliding forward or walking away
         player.velocity.x = 0;
         move = {
-          id: 'spin_kick', anim: 'spin_kick', timeScale: 1.25, impactDelay: 0.24,
+          id: 'back_high_kick', anim: 'kick_high', timeScale: TIMING_TABLE.kick_high.speed, hits: TIMING_TABLE.kick_high.hits,
           lungeMax: 0, dmg: 42, range: 2.90, knockbackDist: 1.7,
           isHeavyKick: true, guardBreak: true, heavy: true, hitY: HIT_Y.head, hitReact: 'kick_hit', tilt: -0.55
         };
-      } else if (sector === 'down') {
+      } else if (sector === 'down' || sector === 'down_forward') {
         move = {
-          id: 'low_sweep', anim: 'kick_low', timeScale: 1.25, impactDelay: 0.24,
+          id: 'low_sweep', anim: 'kick_low', timeScale: TIMING_TABLE.kick_low.speed, hits: TIMING_TABLE.kick_low.hits,
           lungeMax: 0, dmg: 32, range: 2.80, knockbackDist: 0.8,
           isKnockdown: true, isHeavyKick: true, heavy: true, hitY: HIT_Y.ankle, hitReact: 'kick_hit', tilt: 0.08
         };
       } else if (sector === 'forward') {
         move = {
-          id: 'high_face_kick', anim: 'kick_high', timeScale: 1.25, impactDelay: 0.24,
+          id: 'high_face_kick', anim: 'kick_high', timeScale: TIMING_TABLE.kick_high.speed, hits: TIMING_TABLE.kick_high.hits,
           lungeMax: 1.35, dmg: 40, range: 2.90, knockbackDist: 1.7,
           isHeavyKick: true, guardBreak: true, heavy: true, hitY: HIT_Y.head, hitReact: 'kick_hit', tilt: -0.22
         };
@@ -346,20 +355,20 @@ export default {
         this._kickResetTimer = COMBAT_BALANCE.COMBO_TIMING.COMBO_RESET_TIME + 0.15;
         if (kickIdx === 0) {
           move = {
-            id: 'mid_roundhouse', anim: 'kick_high', timeScale: 1.25, impactDelay: 0.24,
-            lungeMax: 0, dmg: 32, range: 2.80, knockbackDist: 0.7,
+            id: 'kick_1', anim: 'kick_high', timeScale: TIMING_TABLE.kick_high.speed, hits: TIMING_TABLE.kick_high.hits,
+            lungeMax: 0, dmg: 32, range: 2.85, knockbackDist: 0.7,
             isHeavyKick: false, heavy: false, hitY: HIT_Y.chest, hitReact: 'kick_hit', tilt: -0.18
           };
         } else if (kickIdx === 1) {
           move = {
-            id: 'low_snap_kick', anim: 'kick_low', timeScale: 1.25, impactDelay: 0.24,
-            lungeMax: 0, dmg: 34, range: 2.80, knockbackDist: 0.8,
-            isHeavyKick: false, heavy: false, hitY: HIT_Y.chest, hitReact: 'kick_hit', tilt: 0.15
+            id: 'kick_2', anim: 'kick_low', timeScale: TIMING_TABLE.kick_low.speed, hits: TIMING_TABLE.kick_low.hits,
+            lungeMax: 0, dmg: 34, range: 2.80, knockbackDist: 0.75,
+            isHeavyKick: false, heavy: false, hitY: HIT_Y.ankle, hitReact: 'kick_hit', tilt: 0.18
           };
         } else {
           move = {
-            id: 'tornado_kick', anim: 'tornado_kick', timeScale: 1.25, impactDelay: 0.24,
-            lungeMax: 0, dmg: 48, range: 3.00, knockbackDist: 1.85,
+            id: 'kick_3_finisher', anim: 'kick_high', timeScale: TIMING_TABLE.kick_high.speed, hits: TIMING_TABLE.kick_high.hits,
+            lungeMax: 0, dmg: 44, range: 2.90, knockbackDist: 1.75,
             isFinisher: true, isKnockdown: true, isHeavyKick: true, guardBreak: true, heavy: true,
             hitY: HIT_Y.head, hitReact: 'kick_hit', tilt: -0.45
           };
@@ -369,18 +378,18 @@ export default {
 
     this.cancelPending();
 
-    const nowSec = performance.now() / 1000;
-    this._lastPlayerAtkTime = nowSec;
+    const nowSim = this._simTime;
+    this._lastPlayerAtkTime = nowSim;
 
-    if (target && target.alive !== false) {
+    if (target && target.alive !== false && !target.knockedDown) {
       const dist = Math.hypot(target.position.x - player.position.x, (target.position.z || 0) - player.position.z);
-      const enemySwinging = (nowSec - this._lastEnemyAtkTime <= 0.12) || target.aiState === 'attack';
-      if (dist <= 2.7 && enemySwinging && Math.abs(nowSec - this._lastEnemyAtkTime) <= 0.12) {
+      const enemySwinging = (nowSim - this._lastEnemyAtkTime <= 0.12) || target.aiState === 'attack';
+      if (dist <= 2.7 && enemySwinging && Math.abs(nowSim - this._lastEnemyAtkTime) <= 0.12) {
         const clashPos = player.position.clone().lerp(target.position, 0.5).setY(HIT_Y.chest);
         this._combatFX?.impact(clashPos, 0.78, 1.35);
         bus.emit('particle:burst', { position: clashPos, color: 0xffd166, count: 24, speed: 6.5 });
         bus.emit('sfx:play', { id: 'parry' });
-        bus.emit('camera:shake_request', { amount: 0.45 });
+        bus.emit('camera:shake_request', { amount: 0.45, dirX: facing });
         bus.emit('banner:show', { title: 'WEAPON CLASH!', sub: 'STEEL PARRY SPARKS', ms: 650 });
 
         const boundX = (CONST.ARENA?.BOUNDARY_X ?? 9.0) - 0.6;
@@ -391,15 +400,16 @@ export default {
     }
 
     const finalScale = move.timeScale * (weapon.speedBonus || 1.0);
-    const scaledDelay = move.impactDelay / (weapon.speedBonus || 1.0);
 
-    player.rig?.playFBXClip?.(move.anim, { timeScale: finalScale, fade: 0.08, lock: true });
-    player.anim?.play(move.anim, { force: true, lock: true, timeScale: finalScale, fade: 0.08 });
-    player.attackLock = Math.max(player.attackLock, scaledDelay + 0.08);
+    const c = player.rig?.fbxClips?.[move.anim];
+    const lastHitAt = move.hits[move.hits.length - 1];
+    const clipDur = c?.duration ? (c.duration / finalScale) : (lastHitAt / finalScale + 0.14);
+    player.anim?.play(move.anim, { force: true, lock: true, timeScale: finalScale, duration: clipDur, fade: 0.08 });
+    player.attackLock = Math.max(player.attackLock, clipDur * 0.85);
 
     const lungeDelta = this._computeLungeDelta(player, target, facing, move.lungeMax || 0, 1.15);
     if (lungeDelta !== 0) {
-      const lungeDuration = Math.max(0.06, scaledDelay - 0.01);
+      const lungeDuration = Math.max(0.06, (move.hits[0] / finalScale) - 0.01);
       this._lunge = {
         player,
         remaining: lungeDuration,
@@ -412,7 +422,7 @@ export default {
     const elId = ctx.getActiveElement?.() || 'tejas';
     const elDef = CONST.ELEMENTS[elId.toUpperCase()] || CONST.ELEMENTS.TEJAS;
 
-    this._pendingStrike = {
+    this._activeAttack = {
       ctx,
       player,
       target,
@@ -421,7 +431,10 @@ export default {
       weapon,
       elId,
       elDef,
-      timer: scaledDelay
+      speedScale: finalScale,
+      clipTime: 0,
+      firedMask: 0,
+      hits: move.hits
     };
   },
 
@@ -429,20 +442,41 @@ export default {
     if (!target) return;
     let entry = this._comboHitsByTarget.get(target);
     if (!entry) {
-      entry = { count: 0, timer: 0 };
+      entry = { count: 0, timer: 0, times: [] };
       this._comboHitsByTarget.set(target, entry);
     }
-    entry.count += 1;
+    entry.times.push(this._simTime);
+    while (entry.times.length && this._simTime - entry.times[0] > 0.85) {
+      entry.times.shift();
+    }
+    entry.count = Math.max(entry.count + 1, entry.times.length);
     entry.timer = 0.52;
   },
 
-  _executeImpact(strike) {
-    const { ctx, player, target, facing, move, weapon, elId, elDef } = strike;
+  _executeImpact(atk, hitIndex = 0) {
+    const { ctx, player, target, facing, move, weapon, elId, elDef, hits } = atk;
     if (!player || player.alive === false || player.state === 'ko' || player.hitStun > 0) return;
 
+    const isFinalHitOfMove = hitIndex === hits.length - 1;
     const hitY = move.hitY ?? HIT_Y.chest;
-    const validTarget = target && target !== player && target.alive !== false && (!!target.isEnemy !== !!player.isEnemy);
 
+    if (stateMachine.is(STATES.DOJO)) {
+      const distBag = Math.abs(player.position.x - 2.4);
+      if (distBag <= (move.range || 2.8)) {
+        const dmg = move.dmg * (ctx.getFormStats?.()?.damageMul || 1);
+        bus.emit('dojo:bag_hit', {
+          force: move.heavy ? 5.2 : 3.2,
+          direction: player.position.x <= 2.4 ? 1 : -1,
+          damage: dmg,
+          move: move.id
+        });
+      }
+    }
+
+    // Do not interrupt an already knocked-down opponent's ko_fall -> get_up sequence
+    if (target?.knockedDown) return;
+
+    const validTarget = target && target !== player && target.alive !== false && (!!target.isEnemy !== !!player.isEnemy);
     if (!validTarget) {
       bus.emit('melee:whiff', { type: move.id });
       return;
@@ -471,9 +505,9 @@ export default {
       attacker: player,
       amount: dmg,
       heavy: !!move.heavy,
-      crit: !!move.isFinisher,
+      crit: !!(move.isFinisher && isFinalHitOfMove),
       knockback: {
-        x: facing * (move.knockbackDist || 0.7),
+        x: facing * (isFinalHitOfMove ? (move.knockbackDist || 0.7) : 0.45),
         z: 0
       },
       element: elId
@@ -484,28 +518,30 @@ export default {
     if (target.alive !== false && target.hp > 0) {
       this._registerRapidComboHit(target);
 
-      if (move.isKnockdown || move.isFinisher) {
+      if ((move.isKnockdown || move.isFinisher) && isFinalHitOfMove) {
         knockdown(target, facing);
-        target.rig?.playFBXClip?.('hit_heavy', { timeScale: 1.15, fade: 0.05, lock: true });
       } else if (move.isHeavyKick) {
-        target.rig?.playFBXClip?.(move.hitReact || 'kick_hit', { timeScale: 1.25, fade: 0.05, lock: true });
+        const react = move.hitReact || 'kick_hit';
+        target.anim?.play?.(react, { force: true, lock: true, timeScale: CLIP_SPEEDS[react] || 2.0, fade: 0.05 });
         bus.emit('particle:burst', { position: target.position.clone().setY(0.1), color: 0xb8a99a, count: 14, speed: 4.5 });
       } else {
-        target.rig?.playFBXClip?.(move.hitReact || 'punch_hit', { timeScale: 1.30, fade: 0.04, lock: true });
+        const react = move.hitReact || 'punch_hit';
+        target.anim?.play?.(react, { force: true, lock: true, timeScale: CLIP_SPEEDS[react] || 2.2, fade: 0.04 });
       }
     }
 
-    if (move.isFinisher) {
+    if (move.isFinisher && isFinalHitOfMove) {
       const craterPos = target.position.clone().setY(0.02);
       bus.emit('decal:spawn', { position: craterPos, type: 'crack', radius: 1.6 });
       bus.emit('arena:crater', { position: craterPos, radius: 1.6 });
+      bus.emit('fx:wind', { power: 0.4, dir: facing });
       bus.emit('combo:finisher', { type: move.id, target, damage: dmg });
     }
 
-    if (move.guardBreak) {
+    if (move.guardBreak && isFinalHitOfMove) {
       bus.emit('enemy:guard_break', { enemy: target });
     }
-    if (move.launch > 0 && typeof target.applyLaunch === 'function') {
+    if (move.launch > 0 && isFinalHitOfMove && typeof target.applyLaunch === 'function') {
       target.applyLaunch(move.launch);
     }
 
@@ -518,7 +554,7 @@ export default {
       facing,
       tiltZ: move.tilt || 0.3,
       color: vfxColor,
-      scale: move.isFinisher ? 1.5 : (move.heavy ? 1.25 : 0.95),
+      scale: (move.isFinisher && isFinalHitOfMove) ? 1.5 : (move.heavy ? 1.25 : 0.95),
       life: 0.2,
       spin: facing * (move.heavy ? 4.8 : 3.2)
     });
@@ -530,9 +566,12 @@ export default {
       speed: move.heavy ? 5.5 : 3.8
     });
 
-    bus.emit('camera:shake_request', { amount: move.isFinisher ? 0.52 : (move.heavy ? 0.38 : 0.18), dirX: facing });
+    bus.emit('camera:shake_request', {
+      amount: (move.isFinisher && isFinalHitOfMove) ? 0.38 : (move.heavy ? 0.24 : 0.12),
+      dirX: facing
+    });
     bus.emit('hitstop:request', {
-      duration: move.isFinisher ? 0.075 : 0.055,
+      duration: (move.isFinisher && isFinalHitOfMove) ? 0.12 : 0.07,
       scale: COMBAT_BALANCE.HIT_STOP?.NORMAL_SCALE ?? 0.12
     });
     bus.emit('sfx:play', { id: move.heavy ? 'heavy_hit' : 'hit' });
@@ -550,26 +589,29 @@ export default {
       this._parryWindow = 0;
       bus.emit('parry:success', { position: ctx?.player?.position?.clone?.() || null });
       bus.emit('sfx:play', { id: 'parry' });
-      bus.emit('camera:shake_request', { amount: 0.28 });
+      bus.emit('camera:shake_request', { amount: 0.24 });
       return true;
     }
     return false;
   },
 
   update(dt) {
-    if (this._parryWindow > 0) this._parryWindow = Math.max(0, this._parryWindow - dt);
+    const safeDt = Math.max(0, dt || 0);
+    this._simTime += safeDt;
+
+    if (this._parryWindow > 0) this._parryWindow = Math.max(0, this._parryWindow - safeDt);
     if (this._resetTimer > 0) {
-      this._resetTimer -= dt;
+      this._resetTimer -= safeDt;
       if (this._resetTimer <= 0) this._step = 0;
     }
     if (this._kickResetTimer > 0) {
-      this._kickResetTimer -= dt;
+      this._kickResetTimer -= safeDt;
       if (this._kickResetTimer <= 0) this._kickStep = 0;
     }
 
     for (const [target, entry] of this._comboHitsByTarget.entries()) {
       if (entry.timer > 0) {
-        entry.timer -= dt;
+        entry.timer -= safeDt;
         if (entry.timer <= 0) {
           if (
             entry.count >= 4 &&
@@ -582,8 +624,7 @@ export default {
             target.hitStun = Math.max(target.hitStun || 0, 0.85);
             target.aiState = 'recover';
             target.aiTimer = Math.max(target.aiTimer || 0, 0.65);
-            target.rig?.playFBXClip?.('hit_combo', { timeScale: 0.90, fade: 0.06, lock: true });
-            target.anim?.play?.('hit_combo', { force: true, lock: true, timeScale: 0.90 });
+            target.anim?.play?.('hit_combo', { force: true, lock: true, timeScale: CLIP_SPEEDS.hit_combo || 2.0 });
             bus.emit('banner:show', { title: `${entry.count} HIT DIZZY!`, sub: 'GUARD SHATTERED', ms: 700 });
           }
           this._comboHitsByTarget.delete(target);
@@ -593,19 +634,29 @@ export default {
 
     if (this._lunge) {
       const L = this._lunge;
-      const stepDt = Math.min(dt, L.remaining);
+      const stepDt = Math.min(safeDt, L.remaining);
       const boundX = CONST.ARENA?.BOUNDARY_X ?? 9.0;
       L.player.position.x = THREE.MathUtils.clamp(L.player.position.x + L.speed * stepDt, -boundX, boundX);
-      L.remaining -= dt;
+      L.remaining -= safeDt;
       if (L.remaining <= 0) this._lunge = null;
     }
 
-    if (this._pendingStrike) {
-      this._pendingStrike.timer -= dt;
-      if (this._pendingStrike.timer <= 0) {
-        const s = this._pendingStrike;
-        this._pendingStrike = null;
-        this._executeImpact(s);
+    if (this._activeAttack) {
+      const atk = this._activeAttack;
+      const prev = atk.clipTime;
+      atk.clipTime += safeDt * atk.speedScale;
+
+      for (let i = 0; i < atk.hits.length; i++) {
+        const hitAt = atk.hits[i];
+        if (prev <= hitAt && atk.clipTime >= hitAt && !(atk.firedMask & (1 << i))) {
+          atk.firedMask |= (1 << i);
+          this._executeImpact(atk, i);
+        }
+      }
+
+      const lastAt = atk.hits[atk.hits.length - 1];
+      if (atk.clipTime >= lastAt + 0.04 && atk.firedMask === (1 << atk.hits.length) - 1) {
+        this._activeAttack = null;
       }
     }
   },

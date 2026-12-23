@@ -1,31 +1,34 @@
-// KAGE FLASH — TEJAS (Lightning / Sage Element)
-// Signature: Sky Lightning — 3 red-yellow bolts strike target 4m radius + chain sparks to nearby enemies
-// Infusion: Micro-stun & chain sparks on normal hits
+// src/powers/tejas.js
+// KAGE FLASH — TEJAS (Thunder Dragon Bolt — 1.55s Sequential Slow-Mo Lightning Sequence)
+// 3 colossal sequential sky-to-ground bolts with electric floor cracks, chain arcs, and micro hit-stop.
 
 import * as THREE from 'three';
+import { gsap } from 'gsap';
 import { CONST } from '../core/constants.js';
 import { bus } from '../core/eventBus.js';
 import { stateMachine, STATES } from '../core/stateMachine.js';
 import { lightningBolts } from '../fx/lightningBolts.js';
+import { particleBursts } from '../fx/particleBursts.js';
+import { knockdown } from '../moves/meleeCombos.js';
 
-const STRIKE_RADIUS = 4.0;
+const STRIKE_RADIUS = 4.2;
 const CHAIN_RADIUS = 6.5;
-const BOLT_COUNT = 3;
 
 export default {
   id: 'tejas',
   kind: 'powers',
   order: 5,
   name: 'Tejas',
-  title: 'Lightning',
+  title: 'Thunder Dragon Bolt',
   color: 0xffe066,
   color2: 0xff4d6d,
-  energyCost: 25,
-  cooldown: 5.0,
+  energyCost: 15,
+  cooldown: 4.5,
 
   _cd: 0,
   _scene: null,
   _initScene: false,
+  _activeTl: null,
 
   init(ctx) {
     this._scene = ctx?.scene || null;
@@ -33,11 +36,13 @@ export default {
 
     bus.on('enemy:damage', (d) => {
       if (d?.element === 'tejas' && d.enemy) {
-        d.enemy.hitStun = Math.max(d.enemy.hitStun || 0, 0.22);
+        d.enemy.hitStun = Math.max(d.enemy.hitStun || 0, 0.25);
       }
     });
     bus.on(CONST.EVENTS.ROUND_START, () => {
       this._cd = 0;
+      this._activeTl?.kill();
+      this._activeTl = null;
     });
   },
 
@@ -51,63 +56,90 @@ export default {
     const player = ctx.player;
     const target = ctx.target || ctx.getTarget?.();
     const center = target?.position
-      ? new THREE.Vector3(target.position.x, 0, target.position.z || 0)
+      ? new THREE.Vector3(target.position.x, 0, 0)
       : new THREE.Vector3(player.position.x + (player.facing || 1) * 4.0, 0, 0);
 
     this._cd = this.cooldown;
+    this._activeTl?.kill();
 
-    // Visual: 3 sky lightning bolts strike around center
-    for (let i = 0; i < BOLT_COUNT; i++) {
-      const ang = (i / BOLT_COUNT) * Math.PI * 2 + Math.random() * 0.5;
-      const r = i === 0 ? 0 : 1.4;
-      const strikePos = new THREE.Vector3(
-        center.x + Math.cos(ang) * r,
-        0,
-        center.z + Math.sin(ang) * r
-      );
-      lightningBolts.strike({
-        position: strikePos,
-        color: i % 2 === 0 ? 0xffe066 : 0xff4d6d,
-        skyHeight: 11 + i * 1.5,
-        duration: 0.22 + i * 0.08
-      });
-    }
+    const tl = gsap.timeline({ onComplete: () => { this._activeTl = null; } });
+    this._activeTl = tl;
 
-    // Damage enemies in strike radius
-    const enemies = ctx.enemies || [];
-    for (const e of enemies) {
-      if (!e || e.alive === false) continue;
-      const dist = Math.hypot(e.position.x - center.x, (e.position.z || 0) - center.z);
-      if (dist <= STRIKE_RADIUS) {
-        const dmg = 125 * (ctx.getFormStats?.()?.damageMul || 1);
-        bus.emit('enemy:damage', {
-          enemy: e,
-          amount: dmg,
-          heavy: true,
-          crit: true,
-          element: 'tejas',
-          knockback: { x: (e.position.x >= center.x ? 1 : -1) * 2.5, z: 0 }
+    // 0.00s: Sky darkens + magic_area + 0.45x slow-mo
+    tl.call(() => {
+      player.anim?.play?.('magic_area', { force: true, lock: true, timeScale: 2.4 });
+      bus.emit('time:slowmo_request', { scale: 0.45, duration: 0.85 });
+      bus.emit('silhouette:pulse', { seconds: 2.4 });
+      bus.emit('camera:finisher', { duration: 1.45, tiltDeg: 10, focusPos: center.clone().setY(1.2) });
+      bus.emit('banner:show', { title: 'TEJAS — THUNDER DRAGON', sub: 'SKY LIGHTNING STRIKE', ms: 1300 });
+    }, null, 0.00);
+
+    const offsets = [-1.1, 0.0, 1.1];
+    offsets.forEach((ox, idx) => {
+      tl.call(() => {
+        const strikePos = new THREE.Vector3(center.x + ox, 0, 0);
+        const col = idx === 2 ? 0xff4d6d : 0xffe066;
+        lightningBolts.strike({
+          position: strikePos,
+          color: col,
+          skyHeight: 12 + idx * 1.5,
+          duration: 0.30
         });
-        e.hitStun = Math.max(e.hitStun || 0, 0.55);
 
-        // Chain lightning to 1 extra enemy
-        this._chainSparks(e, enemies, ctx, dmg * 0.35);
-      }
-    }
+        bus.emit('arena:crater', { position: strikePos.clone().setY(0.02), radius: idx === 2 ? 2.1 : 1.3, color: col });
+        bus.emit('camera:shake_request', { amount: idx === 2 ? 0.58 : 0.30 });
+        bus.emit('fx:wind', { power: idx === 2 ? 0.7 : 0.35, dir: player.facing || 1 });
+        bus.emit('sfx:play', { id: 'tejas_thunder' });
 
-    bus.emit('camera:shake_request', { amount: 0.55 });
-    bus.emit('hitstop:request', { duration: 0.16, scale: 0.1 });
-    bus.emit('silhouette:pulse', { seconds: 3.2 });
-    bus.emit('sfx:play', { id: 'tejas_thunder' });
-    bus.emit('banner:show', { title: 'TEJAS — SKY LIGHTNING', sub: 'HALILINTAR STRIKE', ms: 1300 });
+        if (particleBursts.scene) {
+          particleBursts.spawn({
+            position: strikePos.clone().setY(0.9),
+            color: col,
+            color2: 0xffffff,
+            count: 20,
+            speed: 7.5,
+            spread: 1.3,
+            gravity: -4,
+            life: 0.45
+          });
+        }
+
+        if (stateMachine.is(STATES.DOJO) && Math.abs(strikePos.x - 2.4) <= 3.0) {
+          bus.emit('dojo:bag_hit', { force: 5.5, direction: player.position.x <= 2.4 ? 1 : -1 });
+        }
+
+        const enemies = ctx.enemies || [];
+        const perBoltDmg = (idx === 2 ? 65 : 35) * (ctx.getFormStats?.()?.damageMul || 1);
+        for (const e of enemies) {
+          if (!e || e.alive === false) continue;
+          if (Math.abs(e.position.x - strikePos.x) <= STRIKE_RADIUS) {
+            bus.emit('enemy:damage', {
+              enemy: e,
+              attacker: player,
+              amount: perBoltDmg,
+              heavy: true,
+              crit: idx === 2,
+              element: 'tejas',
+              knockback: { x: (player.facing || 1) * (idx === 2 ? 3.5 : 1.2), z: 0 }
+            });
+            if (idx === 2 && e.alive !== false && e.hp > 0) {
+              knockdown(e, player.facing || 1);
+            } else {
+              e.hitStun = Math.max(e.hitStun || 0, 0.45);
+            }
+            this._chainSparks(e, enemies, perBoltDmg * 0.35);
+          }
+        }
+      }, null, 0.28 + idx * 0.24);
+    });
   },
 
-  _chainSparks(fromEnemy, enemies, ctx, dmg) {
+  _chainSparks(fromEnemy, enemies, dmg) {
     let target = null;
     let bestD = CHAIN_RADIUS;
     for (const e of enemies) {
       if (!e || e === fromEnemy || e.alive === false) continue;
-      const d = Math.hypot(e.position.x - fromEnemy.position.x, (e.position.z || 0) - (fromEnemy.position.z || 0));
+      const d = Math.abs(e.position.x - fromEnemy.position.x);
       if (d < bestD) {
         bestD = d;
         target = e;
@@ -116,8 +148,8 @@ export default {
     if (!target) return;
 
     lightningBolts.chain({
-      from: new THREE.Vector3(fromEnemy.position.x, 1.3, fromEnemy.position.z || 0),
-      to: new THREE.Vector3(target.position.x, 1.2, target.position.z || 0),
+      from: new THREE.Vector3(fromEnemy.position.x, 1.3, 0),
+      to: new THREE.Vector3(target.position.x, 1.2, 0),
       color: 0xffe066
     });
     bus.emit('enemy:damage', {
@@ -133,5 +165,8 @@ export default {
     this.cooldownRemaining = this._cd;
   },
 
-  dispose() {}
+  dispose() {
+    this._activeTl?.kill();
+    this._activeTl = null;
+  }
 };

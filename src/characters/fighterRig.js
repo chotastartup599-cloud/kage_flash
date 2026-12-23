@@ -1,6 +1,6 @@
-// KAGE FLASH — Mixamo 28-Animation FBX Rig + Failed Recovery + Stage 1 Chakra
-// Imports SkeletonUtils & FBXLoader strictly from three/addons/.
-// Exports BOTH FighterRig class AND loadSharedMixamoAssets().
+// KAGE FLASH — Mixamo Trimmed FBX Rig + Stage 3 Floating 6 Chakra Orbs + Clean Teleport (No Dup dashGhost)
+// Removes duplicate dashGhost() inside player:teleport_request (kunaiTeleport owns it),
+// adds 6 orbiting Six-Paths chakra orbs in Stage 3 Ultimate form, and keeps all exports intact.
 
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
@@ -171,15 +171,14 @@ const MODEL_PATHS = {
   base: '/models/fighter.fbx',
   anims: {
     idle: '/models/idle.fbx',
-    run: '/models/run.fbx',
+    walk_forward: '/models/walk_forward.fbx',
+    walk_back: '/models/walk_back.fbx',
     punch: '/models/punch.fbx',
     kick_high: '/models/kick_high.fbx',
     kick_low: '/models/kick_low.fbx',
     slash: '/models/slash.fbx',
     block: '/models/block.fbx',
     hit: '/models/hit.fbx',
-    dive_slam: '/models/dive_slam.fbx',
-    sword_combo: '/models/sword_combo.fbx',
     magic_agni: '/models/magic_agni.fbx',
     magic_summon: '/models/magic_summon.fbx',
     magic_area: '/models/magic_area.fbx',
@@ -187,29 +186,77 @@ const MODEL_PATHS = {
     sprint_dash: '/models/sprint_dash.fbx',
     hit_heavy: '/models/hit_heavy.fbx',
     ko_fall: '/models/ko_fall.fbx',
-    // 11 Newly Integrated Mixamo FBX Animations (28 Total)
     jump: '/models/jump.fbx',
     flying_kick: '/models/flying_kick.fbx',
-    spin_kick: '/models/spin_kick.fbx',
     uppercut: '/models/uppercut.fbx',
     punch_hit: '/models/punch_hit.fbx',
     kick_hit: '/models/kick_hit.fbx',
     hit_combo: '/models/hit_combo.fbx',
     get_up: '/models/get_up.fbx',
     backflip: '/models/backflip.fbx',
-    tornado_kick: '/models/tornado_kick.fbx',
     victory_pose: '/models/victory_pose.fbx'
   }
 };
 
-const LOOP_CLIPS = new Set(['idle', 'run', 'block', 'sprint_dash']);
+export const CLIP_TRIM_SPECS = {
+  punch:        [6,  27, 1.8],
+  uppercut:     [15, 36, 1.6],
+  kick_high:    [18, 54, 2.0],
+  kick_low:     [6,  33, 2.0],
+  flying_kick:  [0,  33, 1.6],
+  slash:        [6,  33, 2.0],
+  punch_hit:    [0,  27, 2.2],
+  kick_hit:     [6,  33, 2.0],
+  hit:          [6,  27, 1.75],
+  hit_heavy:    [3,  27, 1.6],
+  hit_combo:    [6,  60, 2.0],
+  get_up:       [75, 177, 3.4],
+  backflip:     [9,  51, 2.2],
+  jump:         [12, 36, 1.1],
+  magic_agni:   [9,  51, 2.0],
+  magic_summon: [6,  51, 2.0],
+  magic_area:   [12, 69, 2.4],
+  magic_beam:   [9,  57, 2.0]
+};
+
+export const CLIP_SPEEDS = {
+  idle: 1.0,
+  walk_forward: 1.4,
+  walk_back: 1.4,
+  punch: 1.8,
+  punch_cross: 1.7,
+  uppercut: 1.6,
+  kick_high: 2.0,
+  kick_low: 2.0,
+  flying_kick: 1.6,
+  slash: 2.0,
+  punch_hit: 2.2,
+  kick_hit: 2.0,
+  hit: 1.75,
+  hit_heavy: 1.6,
+  hit_combo: 2.0,
+  get_up: 3.4,
+  backflip: 2.2,
+  jump: 1.1,
+  magic_agni: 2.0,
+  magic_summon: 2.0,
+  magic_area: 2.4,
+  magic_beam: 2.0,
+  sprint_dash: 1.8,
+  block: 1.2,
+  ko_fall: 1.0,
+  victory_pose: 1.0
+};
+
+const LOOP_CLIPS = new Set(['idle', 'walk_forward', 'walk_back']);
 
 const CLIP_FALLBACKS = {
-  jump: 'run',
+  walk_forward: 'idle',
+  walk_back: 'idle',
+  jump: 'idle',
   flying_kick: 'kick_high',
-  spin_kick: 'kick_high',
-  tornado_kick: 'kick_high',
   uppercut: 'punch',
+  punch_cross: 'punch',
   backflip: 'sprint_dash',
   punch_hit: 'hit',
   kick_hit: 'hit',
@@ -250,6 +297,26 @@ function _stripRootDriftAndNormalizeClip(clip, name) {
     }
   }
   return cloned;
+}
+
+function _safeSubclip(rawClip, name, startFrame, endFrame, targetSpeed = 1.0) {
+  if (!rawClip) return null;
+  const totalFrames = Math.floor((rawClip.duration || 0) * 30);
+  let trimmed = rawClip;
+  let isTrimmed = false;
+
+  if (totalFrames >= endFrame) {
+    trimmed = THREE.AnimationUtils.subclip(rawClip, name, startFrame, endFrame, 30);
+    isTrimmed = true;
+  } else if (totalFrames > startFrame + 6) {
+    trimmed = THREE.AnimationUtils.subclip(rawClip, name, startFrame, totalFrames, 30);
+    isTrimmed = true;
+  }
+
+  trimmed.name = name;
+  trimmed.trimmed = isTrimmed;
+  trimmed.targetSpeed = targetSpeed;
+  return trimmed;
 }
 
 export async function loadSharedMixamoAssets() {
@@ -298,8 +365,23 @@ export async function loadSharedMixamoAssets() {
     );
 
     const clips = {};
-    for (const [clipName, clip] of animResults) {
-      if (clip) clips[clipName] = clip;
+    for (const [clipName, rawNormClip] of animResults) {
+      if (!rawNormClip) continue;
+
+      if (clipName === 'uppercut') {
+        const crossClip = _safeSubclip(rawNormClip, 'punch_cross', 36, 50, 1.7);
+        if (crossClip) clips.punch_cross = crossClip;
+      }
+
+      const spec = CLIP_TRIM_SPECS[clipName];
+      if (spec) {
+        const trimmed = _safeSubclip(rawNormClip, clipName, spec[0], spec[1], spec[2]);
+        if (trimmed) clips[clipName] = trimmed;
+      } else {
+        rawNormClip.trimmed = false;
+        rawNormClip.targetSpeed = CLIP_SPEEDS[clipName] ?? 1.0;
+        clips[clipName] = rawNormClip;
+      }
     }
 
     _sharedFBXData = { base, clips, normScale };
@@ -476,7 +558,6 @@ export class FighterRig {
       auraLight: new THREE.PointLight(this.elementColor, 1.45, 3.8, 2)
     };
 
-    // Intentionally kept hidden so no boxy fallback flashes before FBX loads
     this.proceduralGroup = new THREE.Group();
     this.proceduralGroup.visible = false;
     this.modelGroup.add(this.proceduralGroup);
@@ -507,16 +588,19 @@ export class FighterRig {
     this.modelGroup.add(this.auraGroup);
     this.cloakMesh = null;
     this.floatingOrbs = [];
+    this.floatingOrbsGroup = new THREE.Group();
+    this.floatingOrbsGroup.visible = false;
+    this.modelGroup.add(this.floatingOrbsGroup);
     this.headbandTails = [];
 
     this._lastWorldPos = new THREE.Vector3();
     this._hasLastPos = false;
     this._flowVel = 0;
     this._clock = 0;
-    this._ghostCooldown = 0;
 
     this._buildSkeletonAndBody();
     this._buildStage1ChakraEmbers();
+    this._buildStage3FloatingOrbs();
     this.modelGroup.add(this.parts.auraLight);
     this.parts.auraLight.position.set(0, 1.18, 0.35);
 
@@ -528,6 +612,29 @@ export class FighterRig {
   onFBXReady(cb) {
     if (this.fbxReady) cb(this);
     else this._onFBXReadyCallbacks.push(cb);
+  }
+
+  _buildStage3FloatingOrbs() {
+    const geo = new THREE.SphereGeometry(0.085, 12, 10);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x090b10
+    });
+    const rimGeo = new THREE.TorusGeometry(0.115, 0.014, 6, 20);
+    const rimMat = new THREE.MeshBasicMaterial({
+      color: this.isPlayer ? 0xffd166 : 0xff3b5c,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending
+    });
+
+    for (let i = 0; i < 6; i++) {
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(geo, mat));
+      const r = new THREE.Mesh(rimGeo, rimMat);
+      g.add(r);
+      this.floatingOrbsGroup.add(g);
+      this.floatingOrbs.push({ group: g, ring: r, baseAng: (i / 6) * Math.PI * 2 });
+    }
   }
 
   _buildStage1ChakraEmbers() {
@@ -590,13 +697,8 @@ export class FighterRig {
     const koFall = this._fbxActions.ko_fall || this._fbxActions.hit_heavy;
     if (!getUp || !koFall) return;
 
-    // Sequence within 4.0s dramatic slow-mo finish:
-    // 0.00s -> 0.85s: Initial ko_fall finishes hitting the ground cleanly
-    // 0.85s -> ~2.45s: Loser struggles with get_up up to 48% progress
-    // ~2.45s -> 4.00s: Interrupted at 48% and collapses back into ko_fall + dust burst
     const tl = gsap.timeline();
 
-    // Ensure initial fall lands cleanly if not already mid-ko_fall
     if (this._activeClipAction !== koFall) {
       koFall.reset();
       koFall.enabled = true;
@@ -606,17 +708,16 @@ export class FighterRig {
       koFall.setEffectiveWeight(1);
       koFall.play();
       if (this._activeClipAction) {
-        this._activeClipAction.crossFadeTo(koFall, 0.08, true);
+        this._activeClipAction.crossFadeTo(koFall, 0.08, false);
       }
       this._activeClipAction = koFall;
-      this._animController?.syncExternalPlay?.('ko_fall', true);
+      this._animController?.syncExternalPlay?.('ko_fall', true, 99.0);
     }
 
-    const getUpScale = 1.25;
-    const rawDuration = Math.max(1.0, getUp.getClip()?.duration || 1.5);
+    const getUpScale = CLIP_SPEEDS.get_up || 3.4;
+    const rawDuration = Math.max(0.8, getUp.getClip()?.duration || 1.5);
     const getUpStartDelay = 0.85;
-    // Under 0.35x game slow-mo, effective speed is getUpScale * 0.35
-    const riseSpan = THREE.MathUtils.clamp((rawDuration * 0.48) / (getUpScale * 0.35), 1.0, 1.85);
+    const riseSpan = THREE.MathUtils.clamp((rawDuration * 0.48) / (getUpScale * 0.35), 0.9, 1.85);
 
     tl.call(() => {
       if (!this._cinematicLock) return;
@@ -627,10 +728,10 @@ export class FighterRig {
       getUp.setEffectiveTimeScale(getUpScale);
       getUp.setEffectiveWeight(1);
       getUp.play();
-      getUp.crossFadeFrom(koFall, 0.14, true);
+      getUp.crossFadeFrom(koFall, 0.14, false);
 
       this._activeClipAction = getUp;
-      this._animController?.syncExternalPlay?.('get_up', true);
+      this._animController?.syncExternalPlay?.('get_up', true, 99.0);
     }, null, getUpStartDelay);
 
     tl.call(() => {
@@ -644,10 +745,10 @@ export class FighterRig {
       koFall.setEffectiveTimeScale(1.15);
       koFall.setEffectiveWeight(1);
       koFall.play();
-      koFall.crossFadeFrom(getUp, 0.12, true);
+      koFall.crossFadeFrom(getUp, 0.12, false);
 
       this._activeClipAction = koFall;
-      this._animController?.syncExternalPlay?.('ko_fall', true);
+      this._animController?.syncExternalPlay?.('ko_fall', true, 99.0);
 
       const dustPos = this.root.position.clone().setY(0.15);
       bus.emit('particle:burst', { position: dustPos, color: 0xb8a99a, count: 26, speed: 5.5 });
@@ -689,70 +790,67 @@ export class FighterRig {
       this._unsubs.push(bus.on('player:blade_input', () => {
         if (this._cinematicLock) return;
         const w = getEquippedWeapon();
-        this.playFBXClip('sword_combo', { timeScale: 1.20 * w.speedBonus, fade: 0.08, lock: true });
+        this.playFBXClip('slash', { timeScale: (CLIP_SPEEDS.slash || 2.0) * w.speedBonus, fade: 0.08, lock: true });
       }));
 
+      // Removed duplicate dashGhost() here — kunaiTeleport owns the single teleport afterimage
       this._unsubs.push(bus.on('player:teleport_request', () => {
         if (this._cinematicLock) return;
         const facing = this.root.rotation.y === 0 ? 1 : -1;
         const sector = inputManager.get6SectorDirection?.(facing) || 'neutral';
         const isBackEvade = sector === 'back' || sector === 'down_back';
         this.playFBXClip(isBackEvade ? 'backflip' : 'sprint_dash', {
-          timeScale: isBackEvade ? 1.30 : 1.75,
+          timeScale: isBackEvade ? CLIP_SPEEDS.backflip : CLIP_SPEEDS.sprint_dash,
           fade: 0.06,
-          lock: isBackEvade
+          lock: true
         });
-        this.dashGhost();
       }));
 
       this._unsubs.push(bus.on('player:backflip', () => {
         if (this._cinematicLock) return;
-        this.playFBXClip('backflip', { timeScale: 1.30, fade: 0.06, lock: true });
+        this.playFBXClip('backflip', { timeScale: CLIP_SPEEDS.backflip, fade: 0.06, lock: true });
         this.dashGhost();
       }));
 
       this._unsubs.push(bus.on('animal:summon', () => {
         if (this._cinematicLock) return;
-        this.playFBXClip('magic_summon', { timeScale: 1.3, fade: 0.08, lock: true });
+        this.playFBXClip('magic_summon', { timeScale: CLIP_SPEEDS.magic_summon, fade: 0.08, lock: true });
       }));
 
       this._unsubs.push(bus.on(CONST.EVENTS.FORM_EVOLVE, () => {
         if (this._cinematicLock) return;
-        this.playFBXClip('magic_summon', { timeScale: 1.15, fade: 0.08, lock: true });
+        this.playFBXClip('magic_summon', { timeScale: CLIP_SPEEDS.magic_summon, fade: 0.08, lock: true });
       }));
 
       this._unsubs.push(bus.on('great:step', ({ blockId } = {}) => {
         if (!blockId || this._cinematicLock) return;
         const id = String(blockId).toLowerCase();
-        if (id.includes('rasgan') || id.includes('garuda') || id.includes('dive')) {
-          this.playFBXClip('dive_slam', { timeScale: 1.30, fade: 0.08, lock: true });
+        if (id.includes('rasgan') || id.includes('garuda') || id.includes('dive') || id.includes('blade') || id.includes('slash')) {
+          this.playFBXClip('slash', { timeScale: CLIP_SPEEDS.slash, fade: 0.08, lock: true });
         } else if (id.includes('shadow') || id.includes('vyaghra') || id.includes('flash') || id.includes('pincer')) {
-          this.playFBXClip('sprint_dash', { timeScale: 1.65, fade: 0.06, lock: true });
-          this.dashGhost();
+          this.playFBXClip('sprint_dash', { timeScale: CLIP_SPEEDS.sprint_dash, fade: 0.06, lock: true });
         } else if (id.includes('agni')) {
-          this.playFBXClip('magic_agni', { timeScale: 1.30, fade: 0.08, lock: true });
+          this.playFBXClip('magic_agni', { timeScale: CLIP_SPEEDS.magic_agni, fade: 0.08, lock: true });
         } else if (id.includes('naag') || id.includes('simha')) {
-          this.playFBXClip('magic_summon', { timeScale: 1.30, fade: 0.08, lock: true });
+          this.playFBXClip('magic_summon', { timeScale: CLIP_SPEEDS.magic_summon, fade: 0.08, lock: true });
         } else if (id.includes('jal') || id.includes('prithvi')) {
-          this.playFBXClip('magic_beam', { timeScale: 1.30, fade: 0.08, lock: true });
+          this.playFBXClip('magic_beam', { timeScale: CLIP_SPEEDS.magic_beam, fade: 0.08, lock: true });
         } else if (id.includes('vayu') || id.includes('tejas') || id.includes('fusion')) {
-          this.playFBXClip('magic_area', { timeScale: 1.30, fade: 0.08, lock: true });
-        } else if (id.includes('blade') || id.includes('slash')) {
-          this.playFBXClip('sword_combo', { timeScale: 1.20, fade: 0.08, lock: true });
+          this.playFBXClip('magic_area', { timeScale: CLIP_SPEEDS.magic_area, fade: 0.08, lock: true });
         }
       }));
 
       this._unsubs.push(bus.on('player:ko', () => {
         this._isKO = true;
         bus.emit('hitstop:request', { duration: 0.4, scale: 0.22 });
-        this.playFBXClip('ko_fall', { fade: 0.08, timeScale: 0.9, lock: true, clamp: true });
+        this.playFBXClip('ko_fall', { fade: 0.08, timeScale: 1.0, lock: true, clamp: true });
       }));
     } else {
       this._unsubs.push(bus.on('enemy:ko', ({ enemy } = {}) => {
         if (enemy?.rig === this) {
           this._isKO = true;
           bus.emit('hitstop:request', { duration: 0.4, scale: 0.22 });
-          this.playFBXClip('ko_fall', { fade: 0.08, timeScale: 0.9, lock: true, clamp: true });
+          this.playFBXClip('ko_fall', { fade: 0.08, timeScale: 1.0, lock: true, clamp: true });
         }
       }));
     }
@@ -777,18 +875,26 @@ export class FighterRig {
     action.setLoop(isLoop ? THREE.LoopRepeat : THREE.LoopOnce, isLoop ? Infinity : 1);
     action.clampWhenFinished = !isLoop;
 
+    const clipObj = this.fbxClips?.[resolved];
+    const speed = opts.timeScale ?? clipObj?.targetSpeed ?? CLIP_SPEEDS[resolved] ?? 1.0;
+
     const prev = this._activeClipAction || this._animController?._activeFBXAction;
     action.reset();
     action.enabled = true;
-    action.setEffectiveTimeScale(opts.timeScale ?? 1.0);
+    action.setEffectiveTimeScale(speed);
     action.setEffectiveWeight(1);
     action.play();
 
     if (prev && prev !== action) {
-      prev.crossFadeTo(action, opts.fade ?? 0.09, true);
+      prev.crossFadeTo(action, opts.fade ?? 0.09, false);
     }
     this._activeClipAction = action;
-    this._animController?.syncExternalPlay?.(resolved, opts.lock !== undefined ? opts.lock : !isLoop);
+
+    const lockFlag = opts.lock !== undefined ? !!opts.lock : !isLoop;
+    const lockDur = lockFlag && clipObj?.duration
+      ? (clipObj.duration / Math.max(0.2, speed))
+      : null;
+    this._animController?.syncExternalPlay?.(resolved, lockFlag, lockDur);
     return true;
   }
 
@@ -1412,6 +1518,7 @@ export class FighterRig {
 
     const isUlt = form.stage >= 3;
     if (this.parts.cloakRoot) this.parts.cloakRoot.visible = this.isPlayer || isUlt;
+    if (this.floatingOrbsGroup) this.floatingOrbsGroup.visible = isUlt;
     if (this.materials.cloak) {
       this.materials.cloak.emissive.setHex(isUlt ? 0xffa630 : 0x000000);
       this.materials.cloak.emissiveIntensity = isUlt ? 0.48 : 0.0;
@@ -1467,13 +1574,20 @@ export class FighterRig {
     this._flowVel += (horizSpeed - this._flowVel) * Math.min(1, safeDt * 11);
     const wind = this._flowVel * 5.8;
 
-    this._ghostCooldown = Math.max(0, this._ghostCooldown - safeDt);
-    if (this._flowVel > 1.05 && this._ghostCooldown <= 0) {
-      this._ghostCooldown = 0.09;
-      this.dashGhost();
-    }
-
     this.parts.auraLight.intensity = 1.15 + Math.sin(this._clock * 3.0) * 0.2 + wind * 0.04;
+
+    if (this.floatingOrbsGroup?.visible) {
+      for (let i = 0; i < this.floatingOrbs.length; i++) {
+        const o = this.floatingOrbs[i];
+        const a = o.baseAng + this._clock * 1.15;
+        o.group.position.set(
+          Math.cos(a) * 0.72,
+          1.28 + Math.sin(a) * 0.56,
+          -0.42
+        );
+        o.ring.rotation.y = this._clock * 2.5 + i;
+      }
+    }
 
     if (this._chakraEmbers) {
       const attr = this._chakraEmbers.geometry.attributes.position;

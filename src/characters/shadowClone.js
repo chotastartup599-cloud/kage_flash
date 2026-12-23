@@ -1,18 +1,18 @@
-// KAGE FLASH — Shadow Clone Manager (Strict Max 2)
-// Clean SkeletonUtils-backed clones via FighterRig (no redundant _ensureMixamoClone leak),
-// translucent glowing cyan/purple chakra shader, synchronized mirror strikes,
-// and single-cost double-tap SHD Kawarimi swap.
+// src/characters/shadowClone.js
+// KAGE FLASH — Shadow Clone Manager (Strict Max 2 + Active Hitboxes + Damage/Knockback + Poof Destroy)
+// Clones now have real HP (220), takeDamage(), applyKnockback(), hitStun, and smoke-poof destruction
+// when struck by enemy attacks, ranged skills, or Rasengan, and use walk_forward + trimmed slash.
 
 import * as THREE from 'three';
-import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { CONST } from '../core/constants.js';
 import { bus } from '../core/eventBus.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
-import { FighterRig } from './fighterRig.js';
+import { FighterRig, CLIP_SPEEDS } from './fighterRig.js';
 import { AnimationMixer } from './animationMixer.js';
 
 const MAX_CLONES = 2;
 const CLONE_LIFE = 7.0;
+const CLONE_MAX_HP = 220;
 
 function createChakraCloneMaterial(cyanHex = 0x00e5ff, purpleHex = 0x9b5de5, opacity = 0.72) {
   return new THREE.ShaderMaterial({
@@ -66,7 +66,13 @@ class CloneUnit {
     this.alive = true;
     this.isEnemy = false;
     this.isPlayer = true;
+    this.isClone = true;
     this.id = `shadow_clone_${index}_${Math.floor(Math.random() * 10000)}`;
+    this.maxHp = CLONE_MAX_HP;
+    this.hp = CLONE_MAX_HP;
+    this.iFrames = 0.15;
+    this.hitStun = 0;
+    this.knockbackVelX = 0;
     this.life = CLONE_LIFE;
     this.attackCd = 0.45;
     this.target = null;
@@ -106,6 +112,47 @@ class CloneUnit {
     return this.root.position;
   }
 
+  applyKnockback(vec) {
+    if (!vec) return;
+    this.knockbackVelX = (vec.x || 0) * 7.5;
+  }
+
+  takeDamage(amount = 20, attacker = null, opts = {}) {
+    if (!this.alive || this.iFrames > 0) return 0;
+    if (attacker && attacker.isEnemy === this.isEnemy) return 0;
+
+    this.hp = Math.max(0, this.hp - amount);
+    this.iFrames = 0.14;
+    this.hitStun = Math.max(this.hitStun, opts.heavy ? 0.45 : 0.25);
+
+    const dir = attacker?.position
+      ? (this.position.x >= attacker.position.x ? 1 : -1)
+      : (opts.dir || -1);
+    this.applyKnockback({ x: dir * (opts.heavy ? 2.2 : 1.1) });
+
+    this.anim.play(opts.heavy ? 'hit_heavy' : 'hit', { force: true, lock: true });
+    bus.emit('particle:burst', {
+      position: this.position.clone().setY(1.1),
+      color: 0x00e5ff,
+      count: 10,
+      speed: 4.0
+    });
+
+    if (this.hp <= 0) {
+      this.poofDestroy();
+    }
+    return amount;
+  }
+
+  poofDestroy() {
+    if (!this.alive) return;
+    this.alive = false;
+    const p = this.position.clone().setY(1.0);
+    bus.emit('particle:burst', { position: p, color: 0xd8e2ec, count: 22, speed: 5.5 });
+    bus.emit('sfx:play', { id: 'clone_poof' });
+    this.dispose();
+  }
+
   takeMirrorSlash(target, elementId, damage, moveType = 'slash') {
     if (!this.alive || !target || target.alive === false) return;
     if (!!target.isEnemy === !!this.isEnemy) return;
@@ -124,9 +171,8 @@ class CloneUnit {
     this.root.rotation.y = dx >= 0 ? 0 : Math.PI;
     this._dashLock = 0.28;
 
-    const animKey = moveType === 'kick_high' ? 'kick_high' : (moveType === 'kick_low' ? 'kick_low' : 'sword_combo');
-    this.rig.playFBXClip?.(animKey, { timeScale: 1.65, fade: 0.08, lock: true });
-    this.anim.play(animKey, { force: true, lock: true, timeScale: 1.65, fade: 0.08 });
+    const animKey = moveType === 'kick_high' ? 'kick_high' : (moveType === 'kick_low' ? 'kick_low' : 'slash');
+    this.anim.play(animKey, { force: true, lock: true, timeScale: CLIP_SPEEDS[animKey] || 2.0, fade: 0.08 });
     this.rig.dashGhost?.(0x9b5de5);
 
     const hitPos = new THREE.Vector3(tp.x, animKey === 'kick_low' ? 0.35 : 1.4, tp.z || 0);
@@ -165,19 +211,35 @@ class CloneUnit {
     if (!this.alive) return;
     this._time += dt;
     this.life -= dt;
+    this.iFrames = Math.max(0, this.iFrames - dt);
+    this.hitStun = Math.max(0, this.hitStun - dt);
     this.attackCd = Math.max(0, this.attackCd - dt);
     this._dashLock = Math.max(0, this._dashLock - dt);
     this.chakraMat.uniforms.uTime.value = this._time;
 
+    if (Math.abs(this.knockbackVelX) > 0.02) {
+      this.position.x = THREE.MathUtils.clamp(
+        this.position.x + this.knockbackVelX * dt,
+        -CONST.ARENA.BOUNDARY_X + 0.4,
+        CONST.ARENA.BOUNDARY_X - 0.4
+      );
+      this.knockbackVelX *= Math.exp(-9.5 * dt);
+    }
+
     if (this.life <= 0) {
-      this.alive = false;
-      this.dispose();
+      this.poofDestroy();
       onExpire?.(this);
       return;
     }
 
     if (this.life < 0.65) {
       this.chakraMat.uniforms.uOpacity.value = Math.max(0, this.life / 0.65) * 0.75;
+    }
+
+    if (this.hitStun > 0) {
+      this.anim.update(dt);
+      this.rig.updateVisuals(dt, this._time, 0.2);
+      return;
     }
 
     if (!this.target || this.target.alive === false) {
@@ -204,7 +266,7 @@ class CloneUnit {
 
       this.phase += dt * 1.6;
       const desiredX = tp.x + this.side * 1.75;
-      const desiredZ = (tp.z || 0) + Math.sin(this.phase) * 0.85 * this.side;
+      const desiredZ = (tp.z || 0) + Math.sin(this.phase) * 0.65 * this.side;
 
       if (this._dashLock <= 0) {
         const k = 1 - Math.exp(-dt * 6.5);
@@ -213,7 +275,8 @@ class CloneUnit {
         this.position.z += (desiredZ - this.position.z) * k;
 
         if (!this.anim.locked) {
-          this.anim.play(Math.abs(stepX / Math.max(dt, 0.001)) > 0.8 ? 'run' : 'idle');
+          const moving = Math.abs(stepX / Math.max(dt, 0.001)) > 0.6;
+          this.anim.play(moving ? 'walk_forward' : 'idle', { timeScale: moving ? 1.4 : 1.0 });
         }
       }
 
@@ -226,7 +289,7 @@ class CloneUnit {
     } else {
       this.phase += dt * 1.0;
       const ox = playerPos.x - 1.6 * this.side;
-      const oz = (playerPos.z || 0) + Math.sin(this.phase) * 1.0;
+      const oz = (playerPos.z || 0) + Math.sin(this.phase) * 0.8;
       this.position.x += (ox - this.position.x) * Math.min(1, dt * 5);
       this.position.z += (oz - this.position.z) * Math.min(1, dt * 5);
       if (!this.anim.locked) this.anim.play('idle');
@@ -275,6 +338,40 @@ export class ShadowCloneManager {
       if (d?.color) this.elementHex = d.color;
       if (d?.id) this.elementId = d.id;
     }));
+    // Active Hitbox Check: Enemy attacks, ranged casts, & Dark Rasgan damage clones in range!
+    this._unsubs.push(bus.on('enemy:attack_start', ({ enemy } = {}) => {
+      if (!enemy || !this.clones.length) return;
+      for (let i = this.clones.length - 1; i >= 0; i--) {
+        const c = this.clones[i];
+        const dist = Math.abs(c.position.x - enemy.position.x);
+        if (dist <= 3.1) {
+          c.takeDamage((enemy.damage || 28) * 0.85, enemy, { heavy: false });
+          if (!c.alive) this.clones.splice(i, 1);
+        }
+      }
+    }));
+    this._unsubs.push(bus.on('player:damaged', (d = {}) => {
+      if (!this.clones.length) return;
+      const center = this.playerRef?.position;
+      if (!center) return;
+      for (let i = this.clones.length - 1; i >= 0; i--) {
+        const c = this.clones[i];
+        if (Math.abs(c.position.x - center.x) <= 3.6) {
+          c.takeDamage((d.amount || 24) * 0.8, null, { heavy: !!d.heavy });
+          if (!c.alive) this.clones.splice(i, 1);
+        }
+      }
+    }));
+    this._unsubs.push(bus.on('clone:damage', ({ clone, amount, attacker, heavy } = {}) => {
+      if (clone && clone.takeDamage) {
+        clone.takeDamage(amount ?? 25, attacker, { heavy: !!heavy });
+        if (!clone.alive) {
+          const idx = this.clones.indexOf(clone);
+          if (idx >= 0) this.clones.splice(idx, 1);
+        }
+      }
+    }));
+
     this._unsubs.push(bus.on(E.GREAT_START, () => this._onGreatStart()));
     this._unsubs.push(bus.on('round:reset', () => this.clearAll()));
     this._unsubs.push(bus.on(E.MATCH_END, () => this.clearAll()));
@@ -288,7 +385,7 @@ export class ShadowCloneManager {
       const spawnPos = new THREE.Vector3(
         basePos.x + side * 1.8,
         0,
-        (basePos.z || 0) + (idx === 0 ? 0.8 : -0.8)
+        (basePos.z || 0) + (idx === 0 ? 0.6 : -0.6)
       );
       spawnPos.x = THREE.MathUtils.clamp(spawnPos.x, -CONST.ARENA.BOUNDARY_X + 0.6, CONST.ARENA.BOUNDARY_X - 0.6);
       spawnPos.z = THREE.MathUtils.clamp(spawnPos.z, -CONST.ARENA.BOUNDARY_Z + 0.6, CONST.ARENA.BOUNDARY_Z - 0.6);
@@ -329,13 +426,11 @@ export class ShadowCloneManager {
     const justSpawnedFromTap1 = (now - this._lastSpawnTimestamp) <= 350;
 
     if (this.clones.length === 0) {
-      // Single-cost Kawarimi decoy spawn + swap when starting from 0 clones
       const cost = COMBAT_BALANCE.ENERGY.COSTS.KAWARIMI_SWAP;
       if (!this._spendEnergy(cost, 'kawarimi')) return false;
       this._spawnCloneUnits(this.playerRef.position, 1);
       if (this.clones.length === 0) return false;
     } else if (!justSpawnedFromTap1) {
-      // Only spend Kawarimi energy if clones weren't just spawned 280ms ago by Tap 1
       const cost = COMBAT_BALANCE.ENERGY.COSTS.KAWARIMI_SWAP;
       if (!this._spendEnergy(cost, 'kawarimi')) return false;
     }
@@ -378,8 +473,7 @@ export class ShadowCloneManager {
   _onGreatStart() {
     if (!this.clones.length) return;
     for (const c of this.clones) {
-      c.rig.playFBXClip?.('sword_combo', { timeScale: 1.65, fade: 0.08, lock: true });
-      c.anim.play('sword_combo', { force: true, lock: true, timeScale: 1.65 });
+      c.anim.play('slash', { force: true, lock: true, timeScale: CLIP_SPEEDS.slash || 2.0 });
     }
   }
 
@@ -391,7 +485,8 @@ export class ShadowCloneManager {
     for (let i = this.clones.length - 1; i >= 0; i--) {
       const c = this.clones[i];
       c.update(dt, this.playerRef.position, enemies, () => {
-        this.clones.splice(i, 1);
+        const idx = this.clones.indexOf(c);
+        if (idx >= 0) this.clones.splice(idx, 1);
       });
     }
   }

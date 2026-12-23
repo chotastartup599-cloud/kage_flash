@@ -1,11 +1,20 @@
-// KAGE FLASH — Combat Balance & Match Rules Data
+// src/config/combatBalance.js
+// KAGE FLASH — Combat Balance, Natural Walk Physics & Match Rules Data
 // Saare numbers yahan hain taaki gameplay tweak karne ke liye logic files na chhedni pade.
 
 export const COMBAT_BALANCE = {
+  MOVEMENT: {
+    MOVE_SPEED: 2.2,
+    WALK_BACK_SPEED: 1.8,
+    GROUND_FRICTION: 16,
+    JUMP_SPEED: 8.5,
+    GRAVITY: 24
+  },
+
   MATCH: {
     MODES: {
-      DUEL_1V1: { id: '1v1', enemies: 1, playerHp: 1000, enemyHp: [1000], energyGainMul: 1.0, bestOf: 3, timerSec: 99 },
-      DUEL_1V2: { id: '1v2', enemies: 2, playerHp: 1000, enemyHp: [650, 650], bossMixHp: [800, 550], energyGainMul: 1.25, bestOf: 3, timerSec: 99 }
+      DUEL_1V1: { id: '1v1', enemies: 1, playerHp: 2400, enemyHp: [2400], energyGainMul: 1.0, bestOf: 3, timerSec: 99 },
+      DUEL_1V2: { id: '1v2', enemies: 2, playerHp: 2400, enemyHp: [2400, 2400], bossMixHp: [3600, 2400], energyGainMul: 1.25, bestOf: 3, timerSec: 99 }
     },
     BEST_OF: 3,
     ROUND_TIMER: 99,
@@ -15,8 +24,8 @@ export const COMBAT_BALANCE = {
   },
 
   HEALTH: {
-    MAX_HP: 1000,
-    HP_1V2_ENEMY: 650,
+    MAX_HP: 2400,
+    HP_1V2_ENEMY: 2400,
     GHOST_TRAIL_SPEED: 0.35,       // fraction per second after delay
     GHOST_TRAIL_DELAY: 0.35,
     LOW_HP_THRESHOLD: 0.4,         // 40% -> Awakening comeback boost
@@ -75,9 +84,9 @@ export const COMBAT_BALANCE = {
   },
 
   HIT_STOP: {
-    NORMAL_DURATION: 0.04,
+    NORMAL_DURATION: 0.07,
     NORMAL_SCALE: 0.08,
-    FINISHER_DURATION: 0.18,
+    FINISHER_DURATION: 0.12,
     FINISHER_SCALE: 0.12,
     RASGAN_DURATION: 0.25,
     RASGAN_SCALE: 0.10,
@@ -106,13 +115,13 @@ export const COMBAT_BALANCE = {
     ],
     MIN_COST: 40,
     MAX_COST: 100,
-    START_GATE_TIME: 8.0,          // seconds into round
-    START_GATE_HITS: 6,            // OR hits landed
+    START_GATE_TIME: 8.0,
+    START_GATE_HITS: 6,
     BASE_CHARGES: 1,
-    EVOLVED_EXTRA_CHARGE: 1,       // Max 2 total after form change
+    EVOLVED_EXTRA_CHARGE: 1,
     SUPER_ARMOR_DURING_EXECUTION: true,
     AUTO_GAP_CLOSE: true,
-    OPPONENT_ENERGY_DRAIN_PCT: 0.35, // 35% enemy energy drained
+    OPPONENT_ENERGY_DRAIN_PCT: 0.35,
     OPPONENT_AWAKEN_DRAIN: 25,
     OPPONENT_STAGGER_TIME: 1.0,
     SYNERGY_REFUND: 15,
@@ -130,10 +139,10 @@ export const COMBAT_BALANCE = {
 
   AI: {
     MEMORY_SLOTS: 3,
-    COPY_DELAY_SEC: 5.0,           // 5s in-match or next match
+    COPY_DELAY_SEC: 5.0,
     PRACTICE_TRAIN_DEFAULT: false,
-    HABIT_BLOCK_THRESHOLD: 0.70,   // 70% block -> guard break
-    HABIT_TELEPORT_SPAM: 3,        // 3x in short window -> counter
+    HABIT_BLOCK_THRESHOLD: 0.70,
+    HABIT_TELEPORT_SPAM: 3,
     COUNTER_PUNISH_CHANCE: 0.75,
     PERFECT_PARRY_ENERGY_REWARD: 30,
     TOKEN_1V2_SWITCH_DELAY: 2.8

@@ -1,14 +1,15 @@
-// KAGE FLASH — Generic 4-Beat Movie Great Rasgan (Player & AI Dark Great Rasgan + Beam Clash!)
-// Supports execute({ attacker, target, isDark, isSmall, free }) for BOTH Player and AI.
-// Deep Crimson-Violet shader for AI Dark Great Rasgan (vec3(0.95,0.12,0.32) + vec3(0.35,0.05,0.65)).
-// Triggers mid-arena Beam Clash if Player & AI launch Rasgan simultaneously!
+// src/specialMoves/greatRasgan.js
+// KAGE FLASH — 2.20s Director-Cut Great Rasgan (Complete Final Version)
+// Single particleBursts update (no 2x speed), 2-frame anime impact silhouette flash,
+// weapon hide/restore, attackLock=0 reset, 0.00-1.15s escape window, and 0.10s pre-blast silence cue.
 
 import * as THREE from 'three';
 import { gsap } from 'gsap';
 import { CONST } from '../core/constants.js';
 import { COMBAT_BALANCE } from '../config/combatBalance.js';
 import { bus } from '../core/eventBus.js';
-import { rasenganFX } from '../fx/shaderRasengan.js';
+import { gameLoop } from '../core/gameLoop.js';
+import { rasenganFX, makeSpiral } from '../fx/shaderRasengan.js';
 import { particleBursts } from '../fx/particleBursts.js';
 import { cameraRig } from '../scene/cameraRig.js';
 import { healthSystem } from '../stats/healthSystem.js';
@@ -38,7 +39,7 @@ const DARK_BALL_FRAG = /* glsl */ `
     float f = pow(1.0 - max(dot(normalize(N), normalize(V)), 0.0), 2.0);
     float swirl = sin(U.x * 55.0 + U.y * 35.0 + time * 5.5);
     vec3 c = mix(vec3(0.35, 0.05, 0.65), vec3(0.95, 0.12, 0.32), f + swirl * 0.08);
-    gl_FragColor = vec4(c * min(1.0 + f * 0.28, 1.25), 1.0);
+    gl_FragColor = vec4(c * (1.7 + f * 0.5), 0.94);
   }
 `;
 
@@ -54,10 +55,12 @@ export default {
   _scene: null,
   _activeTl: null,
   _activeAttacker: null,
+  _hiddenWeaponState: null,
   _darkSpheres: [],
   _cd: 0,
   _bound: false,
   _ctxRef: null,
+  _flashEl: null,
 
   init(ctx) {
     this._ctxRef = ctx;
@@ -70,10 +73,56 @@ export default {
       bus.on('special:rasgan_cast', (d) => this.cast(d?.ctx || this._ctxRef, d));
       bus.on('player:rasgan_request', (d) => this.cast(this._ctxRef, d));
       bus.on(CONST.EVENTS.ROUND_START, () => this.cancel());
+      bus.on('game:to_menu', () => this.cancel());
     }
     if (this._scene) {
       rasenganFX.init(this._scene);
       particleBursts.init(this._scene);
+    }
+  },
+
+  _triggerAnimeImpactFlash(isDark = false) {
+    if (!this._flashEl) {
+      const el = document.createElement('div');
+      el.id = 'kf-white-flash';
+      el.style.cssText = 'position:fixed;inset:0;z-index:75;background:#fff;opacity:0;pointer-events:none;mix-blend-mode:screen;';
+      document.body.appendChild(el);
+      this._flashEl = el;
+    }
+    gsap.killTweensOf(this._flashEl);
+    this._flashEl.style.background = isDark ? '#ff1e42' : '#ffffff';
+    this._flashEl.style.opacity = '0.94';
+    gsap.to(this._flashEl, { opacity: 0, duration: 0.16, ease: 'power2.out' });
+  },
+
+  _hideAttackerWeapon(attacker) {
+    const rig = attacker?.rig;
+    if (!rig) return;
+    this._hiddenWeaponState = {
+      rig,
+      w: rig.weaponGroup ? rig.weaponGroup.visible : null,
+      tw: rig.twinBladeGroup ? rig.twinBladeGroup.visible : null,
+      lk: rig.leftKunai ? rig.leftKunai.visible : null
+    };
+    if (rig.weaponGroup) rig.weaponGroup.visible = false;
+    if (rig.twinBladeGroup) rig.twinBladeGroup.visible = false;
+    if (rig.leftKunai) rig.leftKunai.visible = false;
+  },
+
+  _restoreAttackerState(attacker) {
+    const st = this._hiddenWeaponState;
+    if (st?.rig) {
+      if (st.rig.weaponGroup && st.w !== null) st.rig.weaponGroup.visible = st.w;
+      if (st.rig.twinBladeGroup && st.tw !== null) st.rig.twinBladeGroup.visible = st.tw;
+      if (st.rig.leftKunai && st.lk !== null) st.rig.leftKunai.visible = st.lk;
+    }
+    this._hiddenWeaponState = null;
+
+    if (attacker) {
+      if (attacker.rig?.modelGroup) attacker.rig.modelGroup.visible = true;
+      attacker.position.y = 0;
+      attacker.attackLock = 0;
+      attacker.anim?.resetState?.();
     }
   },
 
@@ -93,26 +142,35 @@ export default {
       ds.ringMat?.dispose?.();
       ds.geo?.dispose?.();
       ds.ringGeo?.dispose?.();
+      ds.spiral?.material?.dispose?.();
     }
     this._darkSpheres.length = 0;
   },
 
   cancel() {
+    const prevAttacker = this._activeAttacker;
     this._activeTl?.kill();
     this._activeTl = null;
     this._activeAttacker = null;
+    gsap.killTweensOf(this.gameClock);
     this.gameClock.value = 1;
+    gameLoop.clearTimeEffects();
     this._clearDarkSpheres();
+    rasenganFX.removeSpheres?.();
+    bus.emit('cinema:bars', { show: false });
+    cameraRig.setSpeedLines(false);
     cameraRig.endSpline?.();
+    this._restoreAttackerState(prevAttacker);
   },
 
-  _spawnDarkSphere(anchor, fallbackPos, scale = 0.85, duration = 1.15) {
+  _spawnDarkSphere(anchor, fallbackPos, scale = 0.85, duration = 1.65) {
     if (!this._scene) return null;
     const group = new THREE.Group();
     if (fallbackPos) group.position.copy(fallbackPos);
 
-    const geo = new THREE.SphereGeometry(0.38, 32, 24);
+    const geo = new THREE.SphereGeometry(0.36, 32, 24);
     const mat = new THREE.ShaderMaterial({
+      transparent: true,
       uniforms: { time: { value: 0 } },
       vertexShader: DARK_BALL_VERT,
       fragmentShader: DARK_BALL_FRAG
@@ -123,7 +181,7 @@ export default {
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xf21e52,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.88,
       depthWrite: false
     });
     const rings = [];
@@ -135,9 +193,13 @@ export default {
       rings.push(r);
     }
 
-    group.scale.setScalar(scale * 0.25);
+    const spiral = makeSpiral(0xf21e52);
+    spiral.scale.setScalar(0.8);
+    group.add(spiral);
+
+    group.scale.setScalar(scale * 0.22);
     this._scene.add(group);
-    const inst = { group, anchor, mat, ringMat, geo, ringGeo, rings, age: 0, duration, targetScale: scale };
+    const inst = { group, anchor, mat, ringMat, geo, ringGeo, rings, spiral, age: 0, duration, targetScale: scale };
     this._darkSpheres.push(inst);
     return inst;
   },
@@ -147,16 +209,14 @@ export default {
     const tPos = target?.position || fallbackPos;
     let behindX = tPos.x + facing * 1.1;
 
-    if (Math.abs(tPos.x) >= maxBound - 0.3 || behindX > maxBound || behindX < -maxBound) {
-      const nudgedX = THREE.MathUtils.clamp(tPos.x - facing * 1.0, -maxBound + 1.25, maxBound - 1.25);
-      if (target?.position) target.position.x = nudgedX;
-      behindX = nudgedX + facing * 1.1;
+    if (behindX > maxBound || behindX < -maxBound) {
+      behindX = THREE.MathUtils.clamp(tPos.x - facing * 1.1, -maxBound, maxBound);
     }
 
     return new THREE.Vector3(
       THREE.MathUtils.clamp(behindX, -maxBound, maxBound),
       (tPos.y || 0) + 1.2,
-      tPos.z || 0
+      0
     );
   },
 
@@ -180,7 +240,6 @@ export default {
     });
   },
 
-  // Backward-compatible cast wrapper
   cast(ctx, opts = {}) {
     return this.execute({
       scene: ctx?.scene || this._scene,
@@ -194,7 +253,6 @@ export default {
     });
   },
 
-  // Generic 4-Beat Movie Executor for BOTH Player and AI
   execute(ctx = {}) {
     const scene = ctx.scene || this._scene || this._ctxRef?.scene;
     const attacker = ctx.attacker || this._ctxRef?.player;
@@ -204,7 +262,6 @@ export default {
     const isDark = !!(ctx.isDark || attacker.isEnemy);
     const isSmall = !!ctx.isSmall;
 
-    // Simultaneous Rasgan -> Mid-Arena Beam Clash!
     if (this._activeTl && this._activeAttacker && !!this._activeAttacker.isEnemy !== !!attacker.isEnemy) {
       this._triggerBeamClash(attacker, target || this._activeAttacker);
       return true;
@@ -231,114 +288,140 @@ export default {
 
     this.cancel();
     this._activeAttacker = attacker;
+    this._hideAttackerWeapon(attacker);
 
     const facing = target?.position
       ? (target.position.x >= attacker.position.x ? 1 : -1)
       : (attacker.facing || (isDark ? -1 : 1));
     attacker.facing = facing;
-    attacker.iFrames = Math.max(attacker.iFrames || 0, isSmall ? 1.1 : 2.1);
-    if (!isDark) attacker.attackLock = Math.max(attacker.attackLock || 0, isSmall ? 0.92 : 2.0);
+    attacker.iFrames = Math.max(attacker.iFrames || 0, isSmall ? 1.2 : 2.5);
+    if (!isDark) attacker.attackLock = Math.max(attacker.attackLock || 0, isSmall ? 1.0 : 2.4);
     else attacker.hitStun = 0;
 
     if (isSmall && !isDark) {
       return this._runSmallRasganSequence(ctx, attacker, target, facing);
     }
-    return this._runFull4BeatSequence(ctx, attacker, target, facing, isDark);
+    return this._runFullDirectorCut(ctx, attacker, target, facing, isDark);
   },
 
   _runSmallRasganSequence(ctx, attacker, target, facing) {
     const startPos = attacker.position.clone();
-    const enemyPos = target?.position ? target.position.clone() : startPos.clone().add(new THREE.Vector3(facing * 3.2, 0, 0));
+    const enemyPos = target?.position ? target.position.clone() : startPos.clone().add(new THREE.Vector3(facing * 3.0, 0, 0));
     const handAnchor = attacker.rig?._boneAnchors?.rightHandBone || attacker.rig?.parts?.rightArm?.hand || null;
 
-    const camNow = cameraRig.camera ? cameraRig.camera.position.clone() : new THREE.Vector3(startPos.x, 1.65, 8.5);
-    const pClose = new THREE.Vector3(startPos.x - facing * 1.4, 1.55, (startPos.z || 0) + 3.9);
-    const pOrbit = new THREE.Vector3(enemyPos.x + facing * 2.0, 2.1, (enemyPos.z || 0) + 4.1);
-    const pEnd = new THREE.Vector3((startPos.x + enemyPos.x) * 0.5, 1.65, 8.0);
+    const camNow = cameraRig.camera ? cameraRig.camera.position.clone() : new THREE.Vector3(startPos.x, 1.48, 5.4);
+    const pClose = new THREE.Vector3(startPos.x - facing * 1.1, 1.42, 3.0);
+    const pOrbit = new THREE.Vector3(enemyPos.x + facing * 1.7, 1.85, 3.3);
+    const pEnd = new THREE.Vector3((startPos.x + enemyPos.x) * 0.5, 1.48, 5.3);
     const curve = new THREE.CatmullRomCurve3([camNow, pClose, pOrbit, pEnd]);
     cameraRig.beginSpline(curve, startPos.clone().setY(1.25));
 
     const tl = gsap.timeline({
       onComplete: () => {
         this.gameClock.value = 1;
-        attacker.position.y = 0;
+        gameLoop.clearTimeEffects();
         this._activeAttacker = null;
         this._activeTl = null;
+        rasenganFX.removeSpheres();
         cameraRig.endSpline();
+        this._restoreAttackerState(attacker);
       }
     });
     this._activeTl = tl;
 
     tl.call(() => {
-      attacker.rig?.playFBXClip?.('magic_agni', { timeScale: 1.8, fade: 0.06, lock: true });
+      attacker.anim?.play?.('magic_agni', { force: true, lock: true, timeScale: 4.5, fade: 0.06 });
       rasenganFX.spawnGroundSeal({ position: attacker.position.clone(), duration: 0.9, tiltCamera: false });
-      rasenganFX.spawn({ position: attacker.position.clone().setY(1.3), anchor: handAnchor, scale: 0.42, duration: 0.65 });
+      rasenganFX.spawn({ position: attacker.position.clone().setY(1.3), anchor: handAnchor, scale: 0.5, duration: 0.7 });
       bus.emit('banner:show', { title: 'SMALL RASGAN', sub: 'MINI BACK-SLAM', ms: 850 });
       bus.emit('sfx:play', { id: 'rasgan_charge' });
     }, null, 0);
 
-    tl.to(this.gameClock, { value: 0.55, duration: 0.12 }, 0);
-    tl.to(cameraRig, { splineProgress: 0.35, splineFov: 45, splineRoll: THREE.MathUtils.degToRad(-8 * facing), duration: 0.22, ease: 'power2.out' }, 0);
+    tl.set(this.gameClock, { value: 0.55 }, 0);
+    tl.to(cameraRig, { splineProgress: 0.35, splineFov: 36, splineRoll: THREE.MathUtils.degToRad(-8 * facing), duration: 0.24, ease: 'sine.inOut' }, 0);
+
+    tl.call(() => {
+      attacker.anim?.play?.('sprint_dash', { force: true, lock: true, timeScale: 2.2, fade: 0.05 });
+      attacker.rig?.dashGhost?.(0xffd166);
+      cameraRig.setSpeedLines(true);
+      bus.emit('sfx:play', { id: 'yellow_flash' });
+    }, null, 0.24);
 
     tl.call(() => {
       const arrival = this._safeBehindTargetPos(target, enemyPos, facing);
-      attacker.rig?.dashGhost?.(0xffd166);
       bus.emit(CONST.EVENTS.TELEPORT_FLASH, { from: attacker.position.clone(), to: arrival.clone() });
       attacker.position.copy(arrival);
       attacker.facing = (target?.position?.x ?? enemyPos.x) >= attacker.position.x ? 1 : -1;
-      attacker.rig?.playFBXClip?.('dive_slam', { timeScale: 1.7, fade: 0.05, lock: true });
-      cameraRig.setSpeedLines(true);
+      attacker.anim?.play?.('slash', { force: true, lock: true, timeScale: 4.0, fade: 0.05 });
       cameraRig.splineLookAt.copy(target?.position || enemyPos).setY(1.1);
-      bus.emit('sfx:play', { id: 'yellow_flash' });
-    }, null, 0.22);
+    }, null, 0.36);
 
-    tl.to(this.gameClock, { value: 0.45, duration: 0.08 }, 0.22);
-    tl.to(attacker.position, { y: 0, duration: 0.24, ease: 'power3.in' }, 0.22);
-    tl.to(cameraRig, { splineProgress: 0.72, splineFov: 56, splineRoll: THREE.MathUtils.degToRad(22 * facing), duration: 0.24, ease: 'power2.out' }, 0.22);
+    tl.set(this.gameClock, { value: 0.35 }, 0.36);
+    tl.to(attacker.position, { y: 0, duration: 0.22, ease: 'power3.in' }, 0.36);
+    tl.to(cameraRig, { splineProgress: 0.74, splineFov: 44, splineRoll: THREE.MathUtils.degToRad(14 * facing), duration: 0.34, ease: 'sine.inOut' }, 0.24);
 
     tl.call(() => {
       cameraRig.setSpeedLines(false);
+      this._triggerAnimeImpactFlash(false);
       this._impact(ctx, attacker, target, facing, true, false);
-    }, null, 0.46);
-    tl.to(this.gameClock, { value: 0.25, duration: 0.05 }, 0.46);
-    tl.to(cameraRig, { splineProgress: 0.88, splineFov: 48, splineRoll: THREE.MathUtils.degToRad(10 * facing), duration: 0.22 }, 0.46);
+    }, null, 0.58);
+    tl.set(this.gameClock, { value: 0.22 }, 0.58);
+    tl.to(cameraRig, { splineProgress: 0.88, splineFov: 42, splineRoll: THREE.MathUtils.degToRad(6 * facing), duration: 0.22, ease: 'sine.inOut' }, 0.58);
 
-    tl.to(this.gameClock, { value: 1.0, duration: 0.22 }, 0.68);
-    tl.to(cameraRig, { splineProgress: 1.0, splineFov: 42, splineRoll: 0, duration: 0.22, ease: 'power2.inOut' }, 0.68);
+    tl.set(this.gameClock, { value: 1.0 }, 0.82);
+    tl.to(cameraRig, { splineProgress: 1.0, splineFov: 40, splineRoll: 0, duration: 0.24, ease: 'sine.inOut' }, 0.80);
     return true;
   },
 
-  _runFull4BeatSequence(ctx, attacker, target, facing, isDark) {
+  _runFullDirectorCut(ctx, attacker, target, facing, isDark) {
     const startPos = attacker.position.clone();
     const tStartPos = target?.position ? target.position.clone() : startPos.clone().add(new THREE.Vector3(facing * 3.5, 0, 0));
     const handAnchor = attacker.rig?._boneAnchors?.rightHandBone || attacker.rig?.parts?.rightArm?.hand || null;
+    const fxColor = isDark ? 0xf21e52 : 0x35bfff;
 
-    const camNow = cameraRig.camera ? cameraRig.camera.position.clone() : new THREE.Vector3(startPos.x, 1.65, 8.5);
-    const pClose = new THREE.Vector3(startPos.x - facing * 1.35, 1.5, (startPos.z || 0) + 3.5);
-    const pDash = new THREE.Vector3((startPos.x + tStartPos.x) * 0.5, 1.75, 4.7);
-    const pBackSlam = new THREE.Vector3(tStartPos.x + facing * 2.25, 2.35, (tStartPos.z || 0) + 3.85);
-    const pEnd = new THREE.Vector3((startPos.x + tStartPos.x) * 0.5, 1.65, 8.0);
+    const camNow = cameraRig.camera ? cameraRig.camera.position.clone() : new THREE.Vector3(startPos.x, 1.48, 5.4);
+    const pClose = new THREE.Vector3(startPos.x - facing * 0.95, 1.25, 2.55);
+    const pDash = new THREE.Vector3((startPos.x + tStartPos.x) * 0.5, 1.65, 3.6);
+    const pBehindShoulder = new THREE.Vector3(tStartPos.x + facing * 1.95, 2.15, 2.9);
+    const pEnd = new THREE.Vector3((startPos.x + tStartPos.x) * 0.5, 1.48, 5.2);
 
-    const curve = new THREE.CatmullRomCurve3([camNow, pClose, pDash, pBackSlam, pEnd]);
-    cameraRig.beginSpline(curve, startPos.clone().setY(1.15));
+    const curve = new THREE.CatmullRomCurve3([camNow, pClose, pDash, pBehindShoulder, pEnd]);
+    cameraRig.beginSpline(curve, startPos.clone().setY(1.22));
+
+    let ambushConnected = false;
 
     const tl = gsap.timeline({
       onComplete: () => {
         this.gameClock.value = 1;
-        attacker.position.y = 0;
+        gameLoop.clearTimeEffects();
+        this._clearDarkSpheres();
+        rasenganFX.removeSpheres();
         this._activeAttacker = null;
         this._activeTl = null;
+        bus.emit('cinema:bars', { show: false });
         cameraRig.endSpline();
+        this._restoreAttackerState(attacker);
       }
     });
     this._activeTl = tl;
 
-    // BEAT 1 (0.00s - 0.45s @ 0.5x): Dark silhouette domain + Ground Chakra Seal (Y=0.07)
+    [
+      [0.00, 0.50],
+      [0.30, 0.35],
+      [1.00, 0.60],
+      [1.15, 0.08],
+      [1.60, 0.30],
+      [1.85, 0.05],
+      [1.93, 0.25],
+      [2.20, 1.00]
+    ].forEach(([t, v]) => tl.set(this.gameClock, { value: v }, t));
+
     tl.call(() => {
-      bus.emit('silhouette:pulse', { seconds: 2.3 });
+      gameLoop.clearTimeEffects();
+      bus.emit('silhouette:pulse', { seconds: 2.6 });
       bus.emit('banner:show', {
         title: isDark ? 'DARK GREAT RASGAN!' : 'GREAT RASGAN!',
-        sub: isDark ? 'CRIMSON SOVEREIGN DOMAIN' : 'CHAKRA SEAL IGNITION',
+        sub: isDark ? 'COUNTER WITH TP / DODGE!' : 'CHAKRA SEAL IGNITION',
         ms: 1050
       });
       bus.emit('sfx:callout', {
@@ -350,65 +433,118 @@ export default {
       bus.emit('sfx:play', { id: 'rasgan_charge' });
       rasenganFX.spawnGroundSeal({
         position: attacker.position.clone(),
-        duration: 1.45,
+        duration: 1.6,
         colorA: isDark ? 0xf21e52 : 0x00ccff,
         colorB: isDark ? 0x590da6 : 0xffa614,
         tiltCamera: true
       });
-    }, null, 0);
+      rasenganFX.spawnBackMandala({
+        attacker,
+        position: attacker.position.clone(),
+        scale: 3.2,
+        duration: 1.82,
+        color: fxColor
+      });
+    }, null, 0.00);
 
-    tl.to(this.gameClock, { value: 0.5, duration: 0.22, ease: 'power2.out' }, 0);
-    tl.to(cameraRig, { splineProgress: 0.24, splineFov: 50, splineRoll: 0, duration: 0.45, ease: 'power2.inOut' }, 0);
+    tl.to(cameraRig, { splineProgress: 0.16, splineFov: 40, splineRoll: 0, duration: 0.30, ease: 'sine.inOut' }, 0.00);
 
-    // BEAT 2 (0.45s - 0.90s @ 0.4x): magic_agni hand-up + FOV 43° spline close-up
     tl.call(() => {
-      attacker.rig?.playFBXClip?.('magic_agni', { timeScale: 1.35, fade: 0.08, lock: true });
+      attacker.anim?.play?.('magic_agni', { force: true, lock: true, timeScale: 5.7, fade: 0.06 });
       if (isDark) {
-        this._spawnDarkSphere(handAnchor, attacker.position.clone().setY(1.35), 0.85, 0.95);
+        this._spawnDarkSphere(handAnchor, attacker.position.clone().setY(1.35), 0.90, 1.55);
       } else {
         rasenganFX.spawn({
           position: attacker.position.clone().setY(1.35),
           anchor: handAnchor,
-          scale: 0.85,
-          duration: 0.95
+          scale: 0.90,
+          duration: 1.55,
+          color: fxColor
         });
       }
-      cameraRig.splineLookAt.copy(attacker.position).setY(1.32);
-    }, null, 0.45);
+      if (handAnchor) {
+        const hp = new THREE.Vector3();
+        handAnchor.getWorldPosition(hp);
+        cameraRig.splineLookAt.copy(hp);
+      } else {
+        cameraRig.splineLookAt.copy(attacker.position).setY(1.35);
+      }
+    }, null, 0.30);
 
-    tl.to(this.gameClock, { value: 0.4, duration: 0.18, ease: 'power2.out' }, 0.45);
-    tl.to(cameraRig, { splineProgress: 0.46, splineFov: 43, splineRoll: THREE.MathUtils.degToRad(-12 * facing), duration: 0.45, ease: 'power2.out' }, 0.45);
+    tl.to(cameraRig, { splineProgress: 0.42, splineFov: 30, splineRoll: THREE.MathUtils.degToRad(-6 * facing), duration: 0.70, ease: 'sine.inOut' }, 0.30);
 
-    // BEAT 3 (0.90s - 1.24s @ 0.45x slow-mo): sprint_dash + Yellow/Crimson Flash behind (-1.1m, Y+1.2m) + dive_slam + 35° roll
     tl.call(() => {
-      attacker.rig?.playFBXClip?.('sprint_dash', { timeScale: 1.85, fade: 0.05, lock: true });
-      attacker.rig?.dashGhost?.(isDark ? 0xf21e52 : 0xffd166);
+      attacker.anim?.play?.('sprint_dash', { force: true, lock: true, timeScale: 2.2, fade: 0.04 });
+      if (attacker.rig?.modelGroup) attacker.rig.modelGroup.visible = false;
+      for (let g = 0; g < 3; g++) {
+        setTimeout(() => attacker.rig?.dashGhost?.(isDark ? 0xf21e52 : 0xffd166), g * 35);
+      }
       cameraRig.setSpeedLines(true);
       bus.emit('sfx:play', { id: 'yellow_flash' });
+    }, null, 1.00);
 
-      const arrival = this._safeBehindTargetPos(target, tStartPos, facing);
+    tl.to(cameraRig, { splineProgress: 0.58, splineFov: 50, splineRoll: THREE.MathUtils.degToRad(8 * facing), duration: 0.15, ease: 'sine.inOut' }, 1.00);
+
+    tl.call(() => {
+      if (attacker.rig?.modelGroup) attacker.rig.modelGroup.visible = true;
+      bus.emit('cinema:bars', { show: true });
+
+      const currentTargetPos = target?.position ? target.position.clone() : tStartPos;
+      const distFromOrigin = currentTargetPos.distanceTo(startPos);
+      const dodged = target && (target.iFrames > 0.05 || distFromOrigin > 8.2);
+      ambushConnected = !dodged;
+
+      const arrival = this._safeBehindTargetPos(target, currentTargetPos, facing);
       attacker.position.copy(arrival);
-      attacker.facing = (target?.position?.x ?? tStartPos.x) >= attacker.position.x ? 1 : -1;
-      attacker.rig?.playFBXClip?.('dive_slam', { timeScale: 1.85, fade: 0.05, lock: true });
-      cameraRig.splineLookAt.copy(target?.position || tStartPos).setY(1.1);
-    }, null, 0.90);
+      attacker.facing = currentTargetPos.x >= attacker.position.x ? 1 : -1;
 
-    tl.to(this.gameClock, { value: 0.45, duration: 0.08 }, 0.90);
-    tl.to(attacker.position, { y: 0, duration: 0.34, ease: 'power2.in' }, 0.90);
-    tl.to(cameraRig, { splineProgress: 0.78, splineFov: 58, splineRoll: THREE.MathUtils.degToRad(35 * facing), duration: 0.34, ease: 'power2.out' }, 0.90);
+      if (ambushConnected && target && target.alive !== false) {
+        target._freezeTimer = Math.max(target._freezeTimer || 0, 1.0);
+        target.hitStun = Math.max(target.hitStun || 0, 1.2);
+      } else if (dodged) {
+        bus.emit('banner:show', { title: 'EVADED!', sub: 'YELLOW FLASH ESCAPE!', ms: 900 });
+      }
 
-    // BEAT 4 (1.24s - 1.60s @ 0.18x ultra slow-mo): Back-slam detonation + 4.5m shockwave + crater + bounce knockdown!
+      const behindLook = currentTargetPos.clone().lerp(attacker.position, 0.38).setY(1.25);
+      cameraRig.splineLookAt.copy(behindLook);
+    }, null, 1.15);
+
+    tl.to(cameraRig, { splineProgress: 0.72, splineFov: 34, splineRoll: THREE.MathUtils.degToRad(12 * facing), duration: 0.45, ease: 'sine.inOut' }, 1.15);
+
     tl.call(() => {
       cameraRig.setSpeedLines(false);
-      this._impact(ctx, attacker, target, facing, false, isDark);
-    }, null, 1.24);
+      attacker.anim?.play?.('slash', { force: true, lock: true, timeScale: 4.2, fade: 0.04 });
+      if (ambushConnected) {
+        bus.emit('camera:shake_request', { amount: 0.24, dirX: attacker.facing });
+      }
+    }, null, 1.60);
 
-    tl.to(this.gameClock, { value: 0.18, duration: 0.06 }, 1.24);
-    tl.to(cameraRig, { splineProgress: 0.92, splineFov: 50, splineRoll: THREE.MathUtils.degToRad(16 * facing), duration: 0.36, ease: 'power2.out' }, 1.24);
+    tl.to(attacker.position, { y: 0, duration: 0.25, ease: 'power2.in' }, 1.60);
+    tl.to(cameraRig, { splineProgress: 0.84, splineFov: 28, splineRoll: THREE.MathUtils.degToRad(15 * facing), duration: 0.25, ease: 'sine.inOut' }, 1.60);
 
-    // Recovery (1.60s - 1.88s)
-    tl.to(this.gameClock, { value: 1.0, duration: 0.28 }, 1.60);
-    tl.to(cameraRig, { splineProgress: 1.0, splineFov: 42, splineRoll: 0, duration: 0.28, ease: 'power2.inOut' }, 1.60);
+    // 0.10s dramatic pre-blast audio silence drop (1.75s)
+    tl.call(() => {
+      bus.emit('sfx:silence_drop', { duration: 0.10 });
+    }, null, 1.75);
+
+    tl.call(() => {
+      this._triggerAnimeImpactFlash(isDark);
+      rasenganFX.removeSpheres();
+      this._clearDarkSpheres();
+      bus.emit('silhouette:pulse', { seconds: 1.4 });
+      bus.emit('fx:wind', { power: 1.0, dir: attacker.facing || facing });
+
+      if (ambushConnected) {
+        this._impact(ctx, attacker, target, facing, false, isDark);
+      } else {
+        const missPos = attacker.position.clone().setY(0.15);
+        rasenganFX.burstImpact({ position: missPos, color: fxColor, radius: 3.5 });
+        bus.emit('camera:shake_request', { amount: 0.42, dirX: attacker.facing || 1 });
+      }
+    }, null, 1.85);
+
+    tl.to(cameraRig, { splineProgress: 0.92, splineFov: 52, splineRoll: 0, duration: 0.14, ease: 'power2.out' }, 1.85);
+    tl.to(cameraRig, { splineProgress: 1.0, splineFov: 40, splineRoll: 0, duration: 0.20, ease: 'sine.inOut' }, 2.00);
     return true;
   },
 
@@ -421,6 +557,10 @@ export default {
     const dmg = (isSmall ? SMALL_DAMAGE : (attacker.isBoss ? 145 : (isDark ? 115 : GREAT_DAMAGE))) * formMul;
     const blastRadius = isSmall ? 2.8 : 4.5;
     const ringColor = isDark ? 0xf21e52 : 0x35bfff;
+    const slamDir = attacker.facing || facing || 1;
+
+    gameLoop.clearTimeEffects();
+    bus.emit('hitstop:request', { clear: true });
 
     rasenganFX.burstImpact({
       position: impactPos.clone(),
@@ -431,9 +571,9 @@ export default {
     const groundPos = impactPos.clone().setY(0.02);
     bus.emit('great:step', { pos: groundPos, elementColor: ringColor });
     bus.emit('decal:spawn', { position: groundPos, type: 'crack', radius: isSmall ? 1.4 : 2.3 });
-    bus.emit('arena:crater', { position: groundPos, radius: isSmall ? 1.4 : 2.3 });
+    bus.emit('arena:crater', { position: groundPos, radius: isSmall ? 1.4 : 2.3, color: ringColor });
 
-    bus.emit('camera:shake_request', { amount: isSmall ? 0.42 : 0.72 });
+    bus.emit('camera:shake_request', { amount: isSmall ? 0.42 : 0.70, dirX: slamDir });
     bus.emit('sfx:play', { id: 'great_rasgan_impact' });
 
     if (particleBursts.scene) {
@@ -441,7 +581,7 @@ export default {
         position: impactPos.clone(),
         color: ringColor,
         color2: isDark ? 0x590da6 : 0xffd166,
-        count: isSmall ? 20 : 32,
+        count: isSmall ? 20 : 34,
         speed: isSmall ? 7 : 10,
         spread: isSmall ? 1.1 : 1.6,
         gravity: -5,
@@ -452,7 +592,6 @@ export default {
     const targets = isDark
       ? (target ? [target] : [])
       : (ctx?.enemies?.length ? ctx.enemies : (target ? [target] : []));
-    const slamDir = attacker.facing || facing || 1;
 
     for (const t of targets) {
       if (!t || t.alive === false || t.isEnemy === attacker.isEnemy || t.id === attacker.id) continue;
@@ -470,11 +609,10 @@ export default {
           element: isDark ? 'dark' : 'tejas',
           knockback: { x: slamDir * (isSmall ? 2.4 : 4.2), z: 0 }
         });
-        t.hitStun = Math.max(t.hitStun || 0, isMain ? 1.0 : 0.55);
+        t.hitStun = Math.max(t.hitStun || 0, isMain ? 1.6 : 0.85);
 
         if (t.alive !== false && t.hp > 0) {
           knockdown(t, slamDir);
-          t.rig?.playFBXClip?.('hit_heavy', { timeScale: 1.15, fade: 0.05, lock: true });
         }
 
         t.blocking = false;
@@ -486,16 +624,13 @@ export default {
         }
       }
     }
-
-    // Clear stacked hitstop so Beat 4 runs smoothly at pure gameClock
-    bus.emit('hitstop:request', { duration: 0.01, scale: 1.0 });
   },
 
   update(rawDt) {
     const dt = Math.min(rawDt || 0.016, 0.05);
     if (this._cd > 0) this._cd = Math.max(0, this._cd - dt);
     rasenganFX.update(dt * this.gameClock.value, dt);
-    particleBursts.update?.(dt);
+    // Note: particleBursts updates itself via loop:tick — no duplicate update here!
 
     const tmp = new THREE.Vector3();
     for (let i = this._darkSpheres.length - 1; i >= 0; i--) {
@@ -508,6 +643,7 @@ export default {
         ds.ringMat?.dispose?.();
         ds.geo?.dispose?.();
         ds.ringGeo?.dispose?.();
+        ds.spiral?.material?.dispose?.();
         this._darkSpheres.splice(i, 1);
         continue;
       }
@@ -515,9 +651,9 @@ export default {
         ds.anchor.getWorldPosition(tmp);
         ds.group.position.copy(tmp);
       }
-      const grow = Math.min(1, ds.age / 0.24);
-      ds.group.scale.setScalar(ds.targetScale * (0.25 + 0.75 * (1 - Math.pow(1 - grow, 3))));
-      ds.mat.uniforms.time.value = ds.age * 4.5;
+      const grow = Math.min(1, ds.age / 0.28);
+      ds.group.scale.setScalar(ds.targetScale * (0.22 + 0.78 * (1 - Math.pow(1 - grow, 3))));
+      ds.mat.uniforms.time.value = ds.age * 4.8;
       ds.rings.forEach((r, idx) => { r.rotation.z += dt * (idx % 2 ? 15 : -15); });
     }
   },

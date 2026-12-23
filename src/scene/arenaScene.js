@@ -1,11 +1,13 @@
-// KAGE FLASH — Shadow Fight 2 Multi-Theme Silhouette Dojo Arena (Pro Upgrade)
-// Features: Deduplicated single-switch theme triggers (zero 2x sky flicker),
-// deepened dark silhouette domain mode during GREAT combos, etched obsidian dojo floor,
-// dual counter-rotating arcane seals, atmospheric horizon mist, and glowing Toro lanterns.
+// src/scene/arenaScene.js
+// KAGE FLASH — Interactive Wind-Synced Arena + Shoji Wooden Dojo + Fighter Ground Shadows + Glowing Cracks
+// Listens to 'fx:wind' ({ power }) to bend bamboo, swing lanterns, and blow leaves/embers;
+// adds soft dark circular ground shadows beneath fighters, persistent glowing ground cracks,
+// and enables dark silhouette domain mode inside STATES.DOJO as well as regular fights.
 
 import * as THREE from 'three';
 import { CONST } from '../core/constants.js';
 import { bus } from '../core/eventBus.js';
+import { stateMachine, STATES } from '../core/stateMachine.js';
 
 const THEMES = [
   {
@@ -106,6 +108,7 @@ export class ArenaScene {
     this.renderer = null;
     this.root = new THREE.Group();
     this.bgGroup = new THREE.Group();
+    this.dojoGroup = new THREE.Group();
 
     this.themeIndex = 0;
     this.themeGroups = [];
@@ -126,18 +129,36 @@ export class ArenaScene {
     this.mistMat = null;
     this._mistMesh = null;
 
+    this._dojoActive = false;
+    this._bagPivot = null;
+    this._bagMesh = null;
+    this._bagAngle = 0;
+    this._bagVel = 0;
+    this._dojoBlossoms = [];
+
     this._swayItems = [];
+    this._lanternGroups = [];
     this._lanternCores = [];
     this._emberPoints = null;
     this._embersData = [];
     this._rainLines = null;
     this._rainData = [];
+
+    // Ground shadows under fighters + persistent glowing impact cracks
+    this._shadowPool = [];
+    this._shadowTex = null;
+    this._cracks = [];
+    this._crackGeo = null;
+
+    this._wind = 0;
+    this._windDir = 1;
     this._lightningTimer = 2.5;
     this._lightningFlash = 0;
     this._rimFlash = 0;
     this._silhouetteBlend = 0;
     this._greatDomainTarget = 0;
     this._greatDomainBlend = 0;
+    this._pulseTimer = 0;
     this._lastThemeSwitchAt = 0;
     this._t = 0;
     this._initialized = false;
@@ -159,38 +180,72 @@ export class ArenaScene {
 
     scene.add(this.root);
     this.root.add(this.bgGroup);
+    this.root.add(this.dojoGroup);
+    this.dojoGroup.visible = false;
 
     this._buildLights();
     this._buildSkyBackdrop();
     this._buildFlatSilhouetteGround();
     this._buildAllThemes();
     this._buildHorizonMist();
+    this._buildJapaneseWoodenDojo();
     this._buildAtmosphericParticles();
+    this._buildFighterShadowPool();
 
     this.setTheme(0);
 
-    bus.on('finisher:impact', () => this._flashRim());
-    bus.on(CONST.EVENTS.CLASH_START, () => this._flashRim());
+    bus.on('finisher:impact', () => {
+      this._flashRim();
+      this._wind = Math.min(1.6, this._wind + 0.8);
+    });
+    bus.on('combo:finisher', () => {
+      this._wind = Math.min(1.6, this._wind + 0.4);
+    });
+    bus.on(CONST.EVENTS.CLASH_START, () => {
+      this._flashRim();
+      this._wind = Math.min(1.6, this._wind + 0.7);
+    });
+    bus.on('fx:wind', ({ power = 0.4, dir = 1 } = {}) => {
+      this._wind = Math.min(1.8, (this._wind || 0) + power);
+      this._windDir = Math.sign(dir) || 1;
+    });
 
+    bus.on('arena:crater', ({ position, radius = 1.8, color } = {}) => {
+      this.spawnGlowingCrack(position, radius, color);
+    });
+
+    bus.on('dojo:bag_hit', (d = {}) => {
+      this.hitPunchingBag(d?.force ?? 3.8, d?.direction ?? 1);
+    });
+
+    bus.on('silhouette:pulse', (d = {}) => {
+      this._pulseTimer = Math.max(this._pulseTimer, d?.seconds ?? 2.5);
+      this._greatDomainTarget = 1.0;
+    });
     bus.on(CONST.EVENTS.GREAT_START, () => {
+      this._pulseTimer = Math.max(this._pulseTimer, 3.0);
       this._greatDomainTarget = 1.0;
     });
     bus.on(CONST.EVENTS.GREAT_END || 'great:end', () => {
-      this._greatDomainTarget = 0;
+      if (this._pulseTimer <= 0.6) this._greatDomainTarget = 0;
     });
     bus.on(CONST.EVENTS.ROUND_END, () => {
+      this._pulseTimer = 0;
       this._greatDomainTarget = 0;
     });
 
-    // Deduplicated single-switch theme triggers (450ms guard eliminates 2x sky flicker)
-    const onRoundOrDojoSwitch = () => {
+    bus.on(CONST.EVENTS.STATE_CHANGE, ({ state }) => {
+      this.setDojoActive(state === STATES.DOJO);
+    });
+
+    const onRoundSwitch = () => {
+      if (this._dojoActive) return;
       const now = performance.now();
       if (now - this._lastThemeSwitchAt < 450) return;
       this._lastThemeSwitchAt = now;
       this.setRandomTheme();
     };
-    bus.on(CONST.EVENTS.ROUND_START || 'round:start', onRoundOrDojoSwitch);
-    bus.on('game:enter_dojo', onRoundOrDojoSwitch);
+    bus.on(CONST.EVENTS.ROUND_START || 'round:start', onRoundSwitch);
   }
 
   _buildLights() {
@@ -244,7 +299,7 @@ export class ArenaScene {
     grad.addColorStop(0.0, theme.skyTop);
     grad.addColorStop(0.55, theme.skyMid);
     grad.addColorStop(0.92, theme.skyHorizon);
-    grad.addColorStop(1.0, '#06080c');
+    grad.addColorStop(1.0, '#050609');
     this.skyCtx.fillStyle = grad;
     this.skyCtx.fillRect(0, 0, 16, 256);
     this.skyTex.needsUpdate = true;
@@ -256,10 +311,10 @@ export class ArenaScene {
     c.height = 512;
     const ctx = c.getContext('2d');
 
-    ctx.fillStyle = '#06080d';
+    ctx.fillStyle = '#04060a';
     ctx.fillRect(0, 0, 512, 512);
 
-    ctx.strokeStyle = 'rgba(255,255,255,0.035)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.032)';
     ctx.lineWidth = 2;
     const step = 64;
     for (let i = 0; i <= 512; i += step) {
@@ -290,28 +345,38 @@ export class ArenaScene {
     const groundGeo = new THREE.PlaneGeometry(96, 50);
     groundGeo.rotateX(-Math.PI / 2);
     const groundMat = new THREE.MeshStandardMaterial({
-      color: 0x090c14,
+      color: 0x07090f,
       map: floorTex,
-      roughness: 0.68,
-      metalness: 0.25
+      roughness: 0.72,
+      metalness: 0.22
     });
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.position.set(0, 0, -4);
     ground.receiveShadow = true;
     this.root.add(ground);
 
-    const horizonGeo = new THREE.PlaneGeometry(96, 3.2);
-    const horizonMat = new THREE.MeshBasicMaterial({ color: 0x040608, fog: false });
+    const fgStripGeo = new THREE.PlaneGeometry(96, 3.6);
+    fgStripGeo.rotateX(-Math.PI / 2);
+    const fgStripMat = new THREE.MeshBasicMaterial({
+      color: 0x020305,
+      fog: false
+    });
+    const fgStrip = new THREE.Mesh(fgStripGeo, fgStripMat);
+    fgStrip.position.set(0, 0.004, 2.55);
+    this.root.add(fgStrip);
+
+    const horizonGeo = new THREE.PlaneGeometry(96, 3.4);
+    const horizonMat = new THREE.MeshBasicMaterial({ color: 0x020305, fog: false });
     const horizonLip = new THREE.Mesh(horizonGeo, horizonMat);
-    horizonLip.position.set(0, -1.62, 1.5);
+    horizonLip.position.set(0, -1.7, 1.8);
     this.root.add(horizonLip);
 
-    const lineGeo = new THREE.PlaneGeometry(BOUNDARY_X * 2, 0.05);
+    const lineGeo = new THREE.PlaneGeometry(BOUNDARY_X * 2, 0.045);
     lineGeo.rotateX(-Math.PI / 2);
     this.runeLineMat = new THREE.MeshBasicMaterial({
       color: CONST.COLORS?.RUNE_GOLD || 0xffd166,
       transparent: true,
-      opacity: 0.6,
+      opacity: 0.58,
       blending: THREE.AdditiveBlending,
       depthWrite: false
     });
@@ -353,6 +418,225 @@ export class ArenaScene {
     this.root.add(this.floorEmblemOuter);
   }
 
+  _buildFighterShadowPool() {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d');
+    const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+    grad.addColorStop(0.0, 'rgba(0,0,0,0.65)');
+    grad.addColorStop(0.65, 'rgba(0,0,0,0.28)');
+    grad.addColorStop(1.0, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+
+    this._shadowTex = new THREE.CanvasTexture(c);
+    const geo = new THREE.PlaneGeometry(1.35, 0.85);
+    geo.rotateX(-Math.PI / 2);
+
+    for (let i = 0; i < 6; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        map: this._shadowTex,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(0, 0.008, 0);
+      mesh.visible = false;
+      this.root.add(mesh);
+      this._shadowPool.push(mesh);
+    }
+
+    // Glowing impact crack template
+    this._crackGeo = new THREE.PlaneGeometry(1, 1);
+    this._crackGeo.rotateX(-Math.PI / 2);
+  }
+
+  updateFighterShadows(player, enemies = []) {
+    if (!this._shadowPool.length) return;
+    const list = [];
+    if (player && player.alive !== false) list.push(player);
+    for (const e of enemies) {
+      if (e && e.alive !== false) list.push(e);
+    }
+
+    for (let i = 0; i < this._shadowPool.length; i++) {
+      const sh = this._shadowPool[i];
+      const f = list[i];
+      if (!f || !f.position) {
+        sh.visible = false;
+        continue;
+      }
+      sh.visible = true;
+      const h = Math.max(0, f.position.y || 0);
+      const scl = THREE.MathUtils.clamp(1.0 - h * 0.18, 0.35, 1.0);
+      sh.position.set(f.position.x, 0.008, f.position.z || 0);
+      sh.scale.setScalar(scl);
+      sh.material.opacity = 0.72 * scl;
+    }
+  }
+
+  spawnGlowingCrack(position, radius = 1.8, colorHex = null) {
+    if (!this.scene || !this._crackGeo) return;
+    const theme = THEMES[this.themeIndex];
+    const col = new THREE.Color(colorHex ?? theme.runeColor);
+
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, 128, 128);
+    ctx.strokeStyle = '#' + col.getHexString();
+    ctx.lineWidth = 3.2;
+    ctx.shadowBlur = 10;
+    ctx.shadowColor = '#' + col.getHexString();
+
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + Math.random() * 0.4;
+      ctx.beginPath();
+      ctx.moveTo(64, 64);
+      const mx = 64 + Math.cos(a + 0.18) * 28;
+      const my = 64 + Math.sin(a + 0.18) * 28;
+      const ex = 64 + Math.cos(a) * 56;
+      const ey = 64 + Math.sin(a) * 56;
+      ctx.lineTo(mx, my);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const mesh = new THREE.Mesh(this._crackGeo, mat);
+    mesh.position.set(position?.x || 0, 0.014, position?.z || 0);
+    mesh.scale.setScalar(radius * 1.45);
+    this.root.add(mesh);
+
+    this._cracks.push({ mesh, mat, tex, age: 0, life: 9.0 });
+    if (this._cracks.length > 8) {
+      const old = this._cracks.shift();
+      this.root.remove(old.mesh);
+      old.mat.dispose();
+      old.tex.dispose();
+    }
+  }
+
+  _buildJapaneseWoodenDojo() {
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x8f5526, roughness: 0.78, metalness: 0.06 });
+    const darkWoodMat = new THREE.MeshStandardMaterial({ color: 0x452512, roughness: 0.82 });
+    const paperMat = new THREE.MeshBasicMaterial({ color: 0xffe4a3 });
+    const blossomMat = new THREE.MeshBasicMaterial({ color: 0xe66c9c, transparent: true, opacity: 0.85 });
+    const bagMat = new THREE.MeshStandardMaterial({ color: 0x38201c, roughness: 0.85, metalness: 0.08 });
+    const chainMat = new THREE.MeshStandardMaterial({ color: 0x9aa4b2, metalness: 0.85, roughness: 0.25 });
+
+    const addBox = (x, y, z, w, h, d, mat) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z);
+      this.dojoGroup.add(m);
+      return m;
+    };
+
+    addBox(0, 0.002, -0.8, 22, 0.012, 8.6, woodMat);
+    addBox(0, 2.4, -4.6, 22, 5.2, 0.16, darkWoodMat);
+    for (let x = -7.5; x <= 7.5; x += 3.75) {
+      addBox(x, 2.35, -4.45, 3.0, 3.7, 0.12, woodMat);
+      addBox(x, 2.35, -4.36, 2.65, 3.35, 0.04, paperMat);
+      for (let y = 1.25; y <= 3.5; y += 0.95) {
+        addBox(x, y, -4.31, 2.65, 0.055, 0.05, darkWoodMat);
+      }
+      for (let gx = -0.85; gx <= 0.85; gx += 0.85) {
+        addBox(x + gx, 2.35, -4.31, 0.055, 3.35, 0.05, darkWoodMat);
+      }
+    }
+
+    addBox(0, 4.35, -3.9, 22, 0.24, 0.35, darkWoodMat);
+    addBox(0, 3.35, 0.0, 22, 0.18, 0.24, darkWoodMat);
+
+    for (let i = 0; i < 16; i++) {
+      const petal = new THREE.Mesh(new THREE.CircleGeometry(0.11 + (i % 3) * 0.03, 6), blossomMat);
+      const bx = (i % 8 - 3.5) * 2.1;
+      const by = 1.1 + (i % 4) * 0.85;
+      petal.position.set(bx, by, -4.15);
+      this.dojoGroup.add(petal);
+      this._dojoBlossoms.push({ mesh: petal, baseX: bx, baseY: by, phase: i * 0.7 });
+    }
+
+    const pivot = new THREE.Group();
+    pivot.position.set(2.4, 3.1, 0);
+    this.dojoGroup.add(pivot);
+    this._bagPivot = pivot;
+
+    const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.32, 8), chainMat);
+    chain.position.y = -0.66;
+    pivot.add(chain);
+
+    const bag = new THREE.Mesh(new THREE.CylinderGeometry(0.40, 0.42, 1.26, 18), bagMat);
+    bag.position.y = -1.85;
+    bag.castShadow = true;
+    pivot.add(bag);
+    this._bagMesh = bag;
+
+    const strap = new THREE.Mesh(new THREE.CylinderGeometry(0.425, 0.425, 0.14, 18), darkWoodMat);
+    strap.position.y = -1.32;
+    pivot.add(strap);
+  }
+
+  setDojoActive(active) {
+    this._dojoActive = !!active;
+    this.dojoGroup.visible = this._dojoActive;
+    this.bgGroup.visible = !this._dojoActive;
+
+    if (this._dojoActive) {
+      this._bagAngle = 0;
+      this._bagVel = 0;
+      if (this._bagPivot) this._bagPivot.rotation.z = 0;
+      this._applyDojoLighting(0);
+    } else {
+      this.setTheme(this.themeIndex);
+    }
+  }
+
+  _applyDojoLighting(silBlend = 0) {
+    const b = THREE.MathUtils.clamp(silBlend, 0, 1);
+    if (this.scene?.background instanceof THREE.Color) {
+      this.scene.background.setHex(0x1f1108).lerp(new THREE.Color(0x05010c), b);
+    }
+    if (this.scene?.fog) {
+      this.scene.fog.color.setHex(0x2a160a).lerp(new THREE.Color(0x06010f), b);
+      this.scene.fog.density = THREE.MathUtils.lerp(0.012, 0.028, b);
+    }
+    if (this.rimLight) {
+      this.rimLight.color.setHex(0xffd699).lerp(new THREE.Color(0x35bfff), b);
+      this.rimLight.intensity = THREE.MathUtils.lerp(2.6, 5.4, b);
+    }
+    if (this.backLight) {
+      this.backLight.color.setHex(0xffcb85);
+      this.backLight.intensity = 0.95 * (1 - b * 0.88);
+    }
+    if (this.hemiLight) {
+      this.hemiLight.color.setHex(0xffdfb0);
+      this.hemiLight.groundColor.setHex(0x3a2010);
+      this.hemiLight.intensity = 0.85 * (1 - b * 0.88);
+    }
+    if (this.ambientLight) {
+      this.ambientLight.intensity = 0.28 * (1 - b * 0.9);
+    }
+  }
+
+  hitPunchingBag(force = 3.5, direction = 1) {
+    if (!this._dojoActive || !this._bagPivot || !this._bagMesh) return;
+    this._bagVel += force * (Math.sign(direction) || 1);
+    const p = this._bagMesh.getWorldPosition(new THREE.Vector3());
+    bus.emit('particle:burst', { position: p, color: 0xffd166, count: 16, speed: 5.2 });
+    bus.emit('sfx:play', { id: 'heavy_hit' });
+  }
+
   _buildHorizonMist() {
     const c = document.createElement('canvas');
     c.width = 16;
@@ -386,23 +670,25 @@ export class ArenaScene {
     const silFar = new THREE.MeshBasicMaterial({ color: 0x121620 });
 
     const makeLantern = (x, z, glowHex = 0xffb35c) => {
-      const g = new THREE.Group();
-      g.position.set(x, 0, z);
+      const pivot = new THREE.Group();
+      pivot.position.set(x, 0, z);
       const stand = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.75, 0.32), silDark);
       stand.position.y = 0.875;
-      g.add(stand);
+      pivot.add(stand);
 
       const coreMat = new THREE.MeshBasicMaterial({ color: glowHex });
       const core = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.28, 0.24), coreMat);
       core.position.y = 1.92;
-      g.add(core);
+      pivot.add(core);
       this._lanternCores.push({ mat: coreMat, baseHex: glowHex, phase: x * 0.8 });
 
       const cap = new THREE.Mesh(new THREE.ConeGeometry(0.52, 0.36, 4), silDark);
       cap.position.y = 2.24;
       cap.rotation.y = Math.PI / 4;
-      g.add(cap);
-      return g;
+      pivot.add(cap);
+
+      this._lanternGroups.push({ obj: pivot, phase: x * 0.6 });
+      return pivot;
     };
 
     const makePagoda = (x, z, scale = 1, mat = silMid) => {
@@ -481,7 +767,6 @@ export class ArenaScene {
       }
     };
 
-    // ---- THEME 0: GOLDEN SUNSET DOJO ----
     const g0 = new THREE.Group();
     const sunDisc = new THREE.Mesh(
       new THREE.CircleGeometry(7.2, 48),
@@ -508,7 +793,6 @@ export class ArenaScene {
     this.bgGroup.add(g0);
     this.themeGroups.push(g0);
 
-    // ---- THEME 1: CRIMSON BLOOD MOON ----
     const g1 = new THREE.Group();
     const bloodMoon = new THREE.Mesh(
       new THREE.CircleGeometry(7.8, 48),
@@ -541,7 +825,6 @@ export class ArenaScene {
     this.bgGroup.add(g1);
     this.themeGroups.push(g1);
 
-    // ---- THEME 2: EMERALD BAMBOO MIST ----
     const g2 = new THREE.Group();
     const jadeMoon = new THREE.Mesh(
       new THREE.CircleGeometry(6.2, 48),
@@ -560,7 +843,6 @@ export class ArenaScene {
     this.bgGroup.add(g2);
     this.themeGroups.push(g2);
 
-    // ---- THEME 3: MIDNIGHT STORM TEMPLE ----
     const g3 = new THREE.Group();
     const stormGlow = new THREE.Mesh(
       new THREE.CircleGeometry(9.2, 40),
@@ -585,7 +867,6 @@ export class ArenaScene {
     this.bgGroup.add(g3);
     this.themeGroups.push(g3);
 
-    // ---- THEME 4: SACRED SAKURA TWILIGHT ----
     const g4 = new THREE.Group();
     const roseMoon = new THREE.Mesh(
       new THREE.CircleGeometry(6.8, 48),
@@ -733,55 +1014,107 @@ export class ArenaScene {
   applySilhouetteBlend(blend) {
     this._silhouetteBlend = THREE.MathUtils.clamp(blend, 0, 1);
     const b = Math.max(this._silhouetteBlend, this._greatDomainBlend);
+
+    // Enable dark domain mode inside STATES.DOJO as well!
+    if (this._dojoActive) {
+      this._applyDojoLighting(b);
+      return;
+    }
+
     const theme = THEMES[this.themeIndex];
 
     if (this.rimLight) {
-      this.rimLight.intensity = this._baseRimIntensity * (1 + b * 1.15);
+      this.rimLight.intensity = this._baseRimIntensity * (1 + b * 1.25);
       this.rimLight.color.setHex(theme.rimColor).lerp(new THREE.Color(0xffd166), b);
     }
     if (this.backLight) {
-      this.backLight.intensity = this._baseFillIntensity * (1 - b * 0.88);
+      this.backLight.intensity = this._baseFillIntensity * (1 - b * 0.90);
     }
     if (this.hemiLight) {
-      this.hemiLight.intensity = this._baseHemiIntensity * (1 - b * 0.88);
+      this.hemiLight.intensity = this._baseHemiIntensity * (1 - b * 0.90);
     }
     if (this.ambientLight) {
-      this.ambientLight.intensity = this._baseAmbientIntensity * (1 - b * 0.92);
+      this.ambientLight.intensity = this._baseAmbientIntensity * (1 - b * 0.94);
     }
     if (this.skyBackdrop) {
-      this.skyBackdrop.material.color.setHex(0xffffff).lerp(new THREE.Color(0x070312), b * 0.96);
+      this.skyBackdrop.material.color.setHex(0xffffff).lerp(new THREE.Color(0x060210), b * 0.97);
+    }
+    if (this.scene?.background instanceof THREE.Color && b > 0.01) {
+      this.scene.background.setHex(0x090c10).lerp(new THREE.Color(0x05010c), b);
     }
     if (this.scene?.fog) {
-      this.scene.fog.color.setHex(theme.fogColor).lerp(new THREE.Color(0x04010a), b * 0.94);
-      this.scene.fog.density = theme.fogDensity * (1 + b * 0.45);
+      this.scene.fog.color.setHex(theme.fogColor).lerp(new THREE.Color(0x06010f), b * 0.96);
+      this.scene.fog.density = theme.fogDensity * (1 + b * 0.55);
     }
     if (this.mistMat) {
-      this.mistMat.opacity = 0.45 * (1 - b * 0.65);
+      this.mistMat.opacity = 0.45 * (1 - b * 0.72);
     }
     if (this.runeLineMat) {
       this.runeLineMat.color.setHex(theme.runeColor).lerp(new THREE.Color(0xc77dff), b * 0.75);
-      this.runeLineMat.opacity = 0.6 + b * 0.35;
+      this.runeLineMat.opacity = 0.58 + b * 0.36;
     }
   }
 
   update(dt, rawDt = dt) {
     this._t += rawDt;
-    const theme = THEMES[this.themeIndex];
+
+    // Decay wind gust
+    this._wind = Math.max(0, (this._wind || 0) - rawDt * 1.45);
+
+    if (this._pulseTimer > 0) {
+      this._pulseTimer = Math.max(0, this._pulseTimer - rawDt);
+      if (this._pulseTimer <= 0) this._greatDomainTarget = 0;
+    }
 
     if (Math.abs(this._greatDomainTarget - this._greatDomainBlend) > 0.002) {
       this._greatDomainBlend += (this._greatDomainTarget - this._greatDomainBlend) * Math.min(1, rawDt * 8.5);
       this.applySilhouetteBlend(this._silhouetteBlend);
     }
 
-    if (this.floorEmblem) {
-      this.floorEmblem.rotation.z += rawDt * 0.22;
-    }
-    if (this.floorEmblemOuter) {
-      this.floorEmblemOuter.rotation.z -= rawDt * 0.14;
+    // Fade glowing ground cracks
+    for (let i = this._cracks.length - 1; i >= 0; i--) {
+      const ck = this._cracks[i];
+      ck.age += rawDt;
+      if (ck.age >= ck.life) {
+        this.root.remove(ck.mesh);
+        ck.mat.dispose();
+        ck.tex.dispose();
+        this._cracks.splice(i, 1);
+      } else if (ck.age > ck.life - 2.0) {
+        ck.mat.opacity = 0.9 * ((ck.life - ck.age) / 2.0);
+      }
     }
 
+    // Damped Pendulum Punching Bag + Dojo Cherry Blossoms reacting to wind
+    if (this._dojoActive && this._bagPivot) {
+      const safeDt = Math.min(dt || rawDt, 0.05);
+      const gravity = 9.81;
+      const length = 1.85;
+      const damping = 1.35;
+      this._bagVel += (-gravity * Math.sin(this._bagAngle) / length - damping * this._bagVel) * safeDt;
+      this._bagAngle = THREE.MathUtils.clamp(this._bagAngle + this._bagVel * safeDt, -1.15, 1.15);
+      this._bagPivot.rotation.z = this._bagAngle;
+
+      for (let i = 0; i < this._dojoBlossoms.length; i++) {
+        const b = this._dojoBlossoms[i];
+        b.mesh.position.x = b.baseX + Math.sin(this._t * (0.9 + this._wind * 3) + b.phase) * (0.25 + this._wind * 0.9);
+        b.mesh.position.y = b.baseY + Math.cos(this._t * 1.1 + b.phase) * 0.12;
+      }
+    }
+
+    if (this.floorEmblem) {
+      this.floorEmblem.rotation.z += rawDt * (0.22 + this._wind * 0.6);
+    }
+    if (this.floorEmblemOuter) {
+      this.floorEmblemOuter.rotation.z -= rawDt * (0.14 + this._wind * 0.45);
+    }
+
+    if (this._dojoActive) return;
+
+    const theme = THEMES[this.themeIndex];
+
     if (this._mistMesh) {
-      this._mistMesh.position.x = Math.sin(this._t * 0.18) * 3.5;
+      this._mistMesh.position.x = Math.sin(this._t * 0.18) * 3.5 + this._windDir * this._wind * 1.6;
     }
 
     for (let i = 0; i < this._lanternCores.length; i++) {
@@ -790,10 +1123,19 @@ export class ArenaScene {
       l.mat.color.setHex(l.baseHex).multiplyScalar(pulse);
     }
 
+    // Attack-synced lantern sway
+    for (let i = 0; i < this._lanternGroups.length; i++) {
+      const lg = this._lanternGroups[i];
+      if (!lg.obj.parent?.visible) continue;
+      lg.obj.rotation.z = Math.sin(this._t * 6.5 + lg.phase) * this._wind * 0.08;
+    }
+
+    // Attack-synced bamboo bend
     for (let i = 0; i < this._swayItems.length; i++) {
       const s = this._swayItems[i];
       if (!s.obj.parent?.visible) continue;
-      s.obj.rotation.z = s.baseRot + Math.sin(this._t * 1.35 + s.phase) * 0.032;
+      const swayAmp = 0.032 + this._wind * 0.14;
+      s.obj.rotation.z = s.baseRot + Math.sin(this._t * (1.35 + this._wind * 2.4) + s.phase) * swayAmp;
     }
 
     if (theme.id === 'midnight_storm_temple') {
@@ -812,16 +1154,22 @@ export class ArenaScene {
 
     if (this.rimLight) {
       const b = Math.max(this._silhouetteBlend, this._greatDomainBlend);
-      const base = this._baseRimIntensity * (1 + b * 1.15);
+      const base = this._baseRimIntensity * (1 + b * 1.25);
       this.rimLight.intensity = base + this._rimFlash * 2.4 + this._lightningFlash * 3.2;
     }
 
+    // Leaves & embers blown laterally by attack wind
     if (this._emberPoints) {
       const isSakura = theme.id === 'sacred_sakura_twilight';
       const attr = this._emberPoints.geometry.attributes.position;
       const arr = attr.array;
       for (let i = 0; i < this._embersData.length; i++) {
         const e = this._embersData[i];
+        if (this._wind > 0.15) {
+          e.x += this._windDir * this._wind * 8.5 * rawDt;
+          if (e.x > 13) e.x = -13;
+          if (e.x < -13) e.x = 13;
+        }
         if (isSakura) {
           e.y -= e.speed * 0.65 * rawDt;
           e.x += Math.sin(this._t * 1.4 + e.phase) * 0.45 * rawDt;
@@ -843,7 +1191,7 @@ export class ArenaScene {
       for (let i = 0; i < this._rainData.length; i++) {
         const r = this._rainData[i];
         r.y -= r.speed * rawDt;
-        r.x -= r.speed * 0.26 * rawDt;
+        r.x -= r.speed * (0.26 + this._wind * 0.25) * rawDt;
         if (r.y < 0) {
           r.y = 10.5 + Math.random() * 2;
           r.x = (Math.random() - 0.5) * 28;

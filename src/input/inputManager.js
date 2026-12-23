@@ -1,10 +1,10 @@
-// KAGE FLASH — 6-Phase Precision Input Manager (e.code + 60° Joystick Sectors + 150ms Buffer)
-// Sectors: forward, up_forward, up, back, down_back, down, neutral (deadzone 0.15).
-// Supports Escape/KeyP pause, Space/W/Up jump, canvas-only LMB/RMB, and joystick UP jump trigger.
+// KAGE FLASH — 8-Direction Precision Input Manager (250ms Buffer + 0.70/0.50 Joy Threshold + Zero Double-Add)
+// Fixes: removes duplicate up/down double-add in getMoveVector(), sets vertical jump/crouch thresholds to
+// 0.70 (release 0.50), sets INPUT_BUFFER_MS=250, supports 8-sector get6SectorDirection, and horizontal flick double-tap.
 
 import { CONST } from '../core/constants.js';
 
-const INPUT_BUFFER_MS = 150;
+const INPUT_BUFFER_MS = 250;
 const DOUBLE_TAP_MS = 280;
 const DEADZONE = 0.15;
 
@@ -54,6 +54,8 @@ export class InputManager {
     this.moveTouch = { x: 0, y: 0 };
     this._joyUpHeld = false;
     this._joyDownHeld = false;
+    this._joyLeftHeld = false;
+    this._joyRightHeld = false;
     this.enabled = true;
     this.touchMode = false;
     this._queriedThisFrame = false;
@@ -162,17 +164,23 @@ export class InputManager {
     return out;
   }
 
-  _isActionHeld(action) {
-    if (this.virtual.get(action)) return true;
-    if (action === CONST.ACTIONS.MOVE_UP && this._joyUpHeld) return true;
-    if (action === CONST.ACTIONS.MOVE_DOWN && this._joyDownHeld) return true;
-    if (action === CONST.ACTIONS.PUNCH && this.mouseButtons.has(0)) return true;
-    if (action === CONST.ACTIONS.KICK && this.mouseButtons.has(2)) return true;
+  _isKeyHeldForAction(action) {
     const codes = this._codesForAction(action);
     for (const c of codes) {
       if (this.keys.has(c)) return true;
     }
     return false;
+  }
+
+  _isActionHeld(action) {
+    if (this.virtual.get(action)) return true;
+    if (action === CONST.ACTIONS.MOVE_UP && this._joyUpHeld) return true;
+    if (action === CONST.ACTIONS.MOVE_DOWN && this._joyDownHeld) return true;
+    if (action === CONST.ACTIONS.MOVE_LEFT && this._joyLeftHeld) return true;
+    if (action === CONST.ACTIONS.MOVE_RIGHT && this._joyRightHeld) return true;
+    if (action === CONST.ACTIONS.PUNCH && this.mouseButtons.has(0)) return true;
+    if (action === CONST.ACTIONS.KICK && this.mouseButtons.has(2)) return true;
+    return this._isKeyHeldForAction(action);
   }
 
   _triggerPress(action) {
@@ -206,24 +214,46 @@ export class InputManager {
     this.moveTouch.x = nx;
     this.moveTouch.y = ny;
 
-    if (ny > 0.42) {
+    // Vertical jump/crouch trigger at 0.70, release at 0.50 (prevents accidental jump on forward)
+    if (ny >= 0.70) {
       if (!this._joyUpHeld) {
         this._joyUpHeld = true;
         this._triggerPress(CONST.ACTIONS.MOVE_UP);
       }
-    } else if (ny < 0.30 && this._joyUpHeld) {
+    } else if (ny <= 0.50 && this._joyUpHeld) {
       this._joyUpHeld = false;
       this._triggerRelease(CONST.ACTIONS.MOVE_UP);
     }
 
-    if (ny < -0.42) {
+    if (ny <= -0.70) {
       if (!this._joyDownHeld) {
         this._joyDownHeld = true;
         this._triggerPress(CONST.ACTIONS.MOVE_DOWN);
       }
-    } else if (ny > -0.30 && this._joyDownHeld) {
+    } else if (ny >= -0.50 && this._joyDownHeld) {
       this._joyDownHeld = false;
       this._triggerRelease(CONST.ACTIONS.MOVE_DOWN);
+    }
+
+    // Horizontal flick double-tap support for touch dodge
+    if (nx <= -0.70) {
+      if (!this._joyLeftHeld) {
+        this._joyLeftHeld = true;
+        this._triggerPress(CONST.ACTIONS.MOVE_LEFT);
+      }
+    } else if (nx >= -0.50 && this._joyLeftHeld) {
+      this._joyLeftHeld = false;
+      this._triggerRelease(CONST.ACTIONS.MOVE_LEFT);
+    }
+
+    if (nx >= 0.70) {
+      if (!this._joyRightHeld) {
+        this._joyRightHeld = true;
+        this._triggerPress(CONST.ACTIONS.MOVE_RIGHT);
+      }
+    } else if (nx <= 0.50 && this._joyRightHeld) {
+      this._joyRightHeld = false;
+      this._triggerRelease(CONST.ACTIONS.MOVE_RIGHT);
     }
   }
 
@@ -278,12 +308,14 @@ export class InputManager {
   getMoveVector() {
     this._queriedThisFrame = true;
     if (!this.enabled) return { x: 0, y: 0 };
+
+    // Read ONLY keyboard/virtual keys here so joystick moveTouch is NEVER double-added
     let x = 0;
     let y = 0;
-    if (this.isDown(CONST.ACTIONS.MOVE_LEFT)) x -= 1;
-    if (this.isDown(CONST.ACTIONS.MOVE_RIGHT)) x += 1;
-    if (this.isDown(CONST.ACTIONS.MOVE_UP)) y += 1;
-    if (this.isDown(CONST.ACTIONS.MOVE_DOWN)) y -= 1;
+    if (this._isKeyHeldForAction(CONST.ACTIONS.MOVE_LEFT) || this.virtual.get(CONST.ACTIONS.MOVE_LEFT)) x -= 1;
+    if (this._isKeyHeldForAction(CONST.ACTIONS.MOVE_RIGHT) || this.virtual.get(CONST.ACTIONS.MOVE_RIGHT)) x += 1;
+    if (this._isKeyHeldForAction(CONST.ACTIONS.MOVE_UP) || this.virtual.get(CONST.ACTIONS.MOVE_UP)) y += 1;
+    if (this._isKeyHeldForAction(CONST.ACTIONS.MOVE_DOWN) || this.virtual.get(CONST.ACTIONS.MOVE_DOWN)) y -= 1;
 
     x += this.moveTouch.x;
     y += this.moveTouch.y;
@@ -297,28 +329,21 @@ export class InputManager {
     return { x, y };
   }
 
-  // 6 crisp 60° directional sectors relative to character facing (+1 / -1)
+  // 8 directional sectors (45° each) relative to character facing (+1 / -1)
   get6SectorDirection(facing = 1) {
-    const mv = this.getMoveVector();
-    const mag = Math.hypot(mv.x, mv.y);
-    if (mag <= DEADZONE) return 'neutral';
-
-    const relX = mv.x * (facing >= 0 ? 1 : -1);
-    const deg = (Math.atan2(mv.y, relX) * 180) / Math.PI;
-
-    if (deg >= -25 && deg < 25) return 'forward';
-    if (deg >= 25 && deg < 68) return 'up_forward';
-    if (deg >= 68 && deg <= 125) return 'up';
-    if (deg > 125 || deg < -150) return 'back';
-    if (deg >= -150 && deg < -105) return 'down_back';
-    return 'down'; // [-105, -25)
+    const { x, y } = this.getMoveVector();
+    if (Math.hypot(x, y) < 0.3) return 'neutral';
+    const deg = (Math.atan2(y, x * (facing >= 0 ? 1 : -1)) * 180) / Math.PI;
+    const dirs = ['forward', 'up_forward', 'up', 'up_back', 'back', 'down_back', 'down', 'down_forward'];
+    return dirs[(Math.round(deg / 45) + 8) % 8];
   }
 
   getDirectionalInput(facing = 1, grounded = true) {
     const sector = this.get6SectorDirection(facing);
-    if (!grounded && sector !== 'down' && sector !== 'down_back') return 'up';
-    if (sector === 'up_forward') return 'up';
+    if (!grounded && sector !== 'down' && sector !== 'down_back' && sector !== 'down_forward') return 'up';
+    if (sector === 'up_forward' || sector === 'up_back') return 'up';
     if (sector === 'down_back') return 'back';
+    if (sector === 'down_forward') return 'down';
     return sector;
   }
 
@@ -347,6 +372,8 @@ export class InputManager {
     this.moveTouch.y = 0;
     this._joyUpHeld = false;
     this._joyDownHeld = false;
+    this._joyLeftHeld = false;
+    this._joyRightHeld = false;
     this.pressedSet.clear();
     this.releasedSet.clear();
     this.doubleTapSet.clear();
